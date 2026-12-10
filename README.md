@@ -1,0 +1,139 @@
+# cf_ai_breakfix_rma_agent
+
+An AI-powered break-fix and RMA agent for data center operations, built on Cloudflare.
+
+On-site engineers report hardware failures in plain language ("sea04-r12-u18 won't POST, amber light on PSU2"). The agent finds the server in the DCIM record, checks on-site spares, opens a vendor RMA when there is no spare, holds the vendor to its SLA, and walks the repair through replacement and validation until the server is back in service. Everyone watching the site sees availability, open repairs, SLA timers, and spares update in real time.
+
+All data is mock data for a fictional site (SEA04). No real company data, serials, or credentials.
+
+![Break-Fix & RMA Agent UI](docs/screenshot.png)
+
+## Why this problem
+
+Production hardware availability depends on how fast a failed server goes from "down" to "validated and back in service." In most operations, that path is spread across chat threads, tickets, vendor emails, and spreadsheets, so nobody can see where each repair is stuck. This agent puts the whole break-fix loop in one place:
+
+- **One record per repair** with a timestamped audit trail, tied to the asset's DCIM record.
+- **Spares first, RMA second**: uses an on-site spare when there is one, otherwise opens an RMA.
+- **Vendor SLAs enforced in the workflow**: if the RMA part misses its SLA, the repair escalates automatically.
+- **Validation before closeout**: a failed validation loops back once, then escalates to vendor engineering.
+- **Metrics computed in code**: availability, MTTR, and SLA breaches are calculated from the records, never estimated by the LLM.
+
+## How it meets the assignment
+
+| Requirement | Implementation |
+|---|---|
+| LLM | Workers AI, `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, in JSON mode to turn chat messages into structured intents (`src/llm.ts`). A second call answers status questions using only facts computed in code. |
+| Workflow / coordination | Cloudflare Workflows. One durable `RepairWorkflow` instance per repair: verify asset, spare or RMA, wait for the part within the vendor SLA (`step.waitForEvent` with a timeout), replace, validate, close (`src/workflow.ts`). |
+| User input via chat | A chat UI deployed to Cloudflare Pages (`pages/`). Messages and live updates travel over a WebSocket to the site's Durable Object (WebSocket Hibernation API), so every viewer sees changes in real time. |
+| Memory or state | One Durable Object per site with SQLite storage (`src/site.ts`): DCIM asset records, spares, repairs, the audit trail, and chat history used as conversation memory for the LLM. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI["Pages chat UI<br/>(pages/)"] -- "WebSocket (real time)" --> W["Worker<br/>(src/index.ts)"]
+  W --> DO["SiteAgent Durable Object<br/>SQLite: assets, spares,<br/>repairs, audit trail, chat"]
+  DO -- "intent extraction,<br/>status answers" --> AI["Workers AI<br/>Llama 3.3"]
+  DO -- "create instance /<br/>sendEvent" --> WF["RepairWorkflow<br/>(one per repair)"]
+  WF -- "RPC: verify, reserve spare,<br/>open RMA, escalate, close" --> DO
+  DO -- "broadcast state" --> UI
+```
+
+**Division of labor:** the LLM interprets what the engineer said and phrases answers. It never decides an outcome or produces a number. The Durable Object holds the source of truth, the Workflow enforces the process, and every metric comes from code (`src/logic.ts`, unit tested).
+
+### Repair workflow
+
+```mermaid
+flowchart TD
+  A[Engineer reports failure in chat] --> B[Verify asset in DCIM, mark in repair]
+  B --> C{Spare on site?}
+  C -- yes --> D[Reserve spare]
+  C -- no --> E[Open vendor RMA]
+  E --> F{Part arrives within SLA?}
+  F -- no --> G[Escalate SLA breach to vendor] --> H[Wait for part]
+  F -- yes --> I
+  H --> I[Part on site]
+  D --> J[Wait: part replaced]
+  I --> J
+  J --> K{Validation passed?}
+  K -- yes --> L[Close: back in service, MTTR recorded]
+  K -- "no (first time)" --> J
+  K -- "no (second time)" --> M[Escalate to vendor engineering, asset stays down]
+```
+
+## Try it
+
+Two demo paths, both available as one-click prompts in the UI:
+
+1. **RMA path**: `sea04-r12-u18 won't POST, amber light on PSU2`. There are no PSU spares on site, so the workflow opens an RMA with a 5-minute demo SLA. Wait it out to see the automatic escalation, or click **RMA part arrived**, then **Part replaced**, then **Validation passed**.
+2. **Spare path**: `rack 11 U6 is throwing uncorrectable ECC errors on DIMM B2`. A DIMM spare is reserved right away and the spare count drops.
+
+You can type the updates instead of clicking ("the RMA part arrived", "swapped it", "burn-in passed"), report a failure without a part ("sea04-r10-u4 is acting weird") and answer the follow-up, or ask "What's our availability and which repairs are open?" Click any server in the rack view to start a message about it.
+
+## Run locally
+
+Requirements: Node.js 20+ and a Cloudflare account.
+
+```bash
+npm install
+npx wrangler login        # Workers AI runs on Cloudflare even in local dev
+npm run dev               # http://localhost:8787 serves the UI and the API on one origin
+```
+
+Without a Cloudflare login, the agent still runs: if Workers AI can't be reached, a rule-based parser (`fallbackIntent` in `src/llm.ts`) handles the same messages, so the workflow, state, and UI can be tested offline.
+
+## Deploy
+
+```bash
+npm run deploy                     # Worker, Durable Object, Workflow, and Workers AI binding
+# Set window.AGENT_API in pages/config.js to the Worker URL printed above, then:
+npm run deploy:pages               # chat UI on Cloudflare Pages
+```
+
+The demo vendor SLA is set by `RMA_SLA_MINUTES` in `wrangler.jsonc` (default 5 minutes). Usage of Workers AI, Workflows, and Durable Objects counts against your Cloudflare plan's limits.
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET (WebSocket) | `/api/sites/:site/ws` | Real-time chat and state. Send `{"type":"chat","text":"..."}` or `{"type":"action","repairId":"R-0004","event":"part_replaced"}`. |
+| GET | `/api/sites/:site/state` | Current site state as JSON. |
+| POST | `/api/sites/:site/chat` | `{"text":"..."}`, returns the agent's reply. Handy for testing with curl. |
+| POST | `/api/sites/:site/reset` | Restores the mock site and cancels open repair workflows. |
+
+Workflow events: `part_received`, `part_replaced`, `validation_result` (`{"passed": true|false}`).
+
+## Tests
+
+```bash
+npm test          # Vitest: asset matching, part detection, fallback intents, availability, MTTR, SLA math
+npm run typecheck
+```
+
+The full flow (RMA path with an SLA breach, a failed then passed validation, the spare path, a missing-part follow-up, an ambiguous update, a status question, and an unknown server) was exercised end to end against `wrangler dev`.
+
+## Project layout
+
+```
+src/index.ts     Worker router: WebSocket and HTTP API to the site's Durable Object
+src/site.ts      SiteAgent Durable Object: SQLite state, chat handling, RPC steps for the workflow
+src/workflow.ts  RepairWorkflow: the durable repair process
+src/llm.ts       Workers AI prompts, JSON schema, and the offline fallback parser
+src/logic.ts     Deterministic logic and metrics (unit tested)
+src/data.ts      Mock site: 35 servers in 4 racks, spares, and repair history
+pages/           Chat UI (Cloudflare Pages)
+test/            Vitest unit tests
+PROMPTS.md       AI-assisted development prompt history
+```
+
+## Limitations and next steps
+
+- No authentication. A production version would sit behind Cloudflare Access with per-site roles.
+- Vendor RMAs are simulated. Next step: open RMAs through vendor APIs and pull tracking for the part.
+- DCIM data is seeded. Next step: sync from a source of truth such as NetBox through its API, and write status changes back.
+- Voice input through Cloudflare Realtime for hands-busy work in the cage.
+- Decommission path: when a part is beyond economic repair, hand the asset to a decommission workflow with chain of custody and ITAD certificates.
+
+## AI-assisted development
+
+This project was built with AI assistance (Claude by Anthropic). The full prompt history is in [PROMPTS.md](PROMPTS.md).

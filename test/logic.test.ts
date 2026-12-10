@@ -1,0 +1,127 @@
+import { describe, expect, it } from "vitest";
+import { seedAssets } from "../src/data";
+import { fallbackIntent } from "../src/llm";
+import {
+  availabilityPct,
+  findAsset,
+  guessPart,
+  mttrMinutes,
+  parseAssetRef,
+  pickRepairForEvent,
+  rmaSla,
+  type Repair,
+} from "../src/logic";
+
+const assets = seedAssets("SEA04");
+const NOW = Date.parse("2026-12-10T12:00:00Z");
+
+function repair(over: Partial<Repair>): Repair {
+  return {
+    id: "R-0001", workflow_id: "wf", serial: "SN-X", hostname: "sea04-r12-u18", symptom: "", part: "psu",
+    stage: "awaiting_part", path: null, rma_number: null, rma_opened_at: null, sla_breached: 0, attempts: 1,
+    opened_at: NOW - 3_600_000, closed_at: null, ...over,
+  };
+}
+
+describe("seed data", () => {
+  it("builds 35 assets across 4 racks with unique serials and hostnames", () => {
+    expect(assets).toHaveLength(35);
+    expect(new Set(assets.map((a) => a.serial)).size).toBe(35);
+    expect(new Set(assets.map((a) => a.hostname)).size).toBe(35);
+  });
+});
+
+describe("findAsset", () => {
+  it("matches by hostname, case-insensitive", () => {
+    expect(findAsset(assets, { hostname: "SEA04-R12-U18" })?.rack).toBe(12);
+  });
+  it("matches by serial", () => {
+    expect(findAsset(assets, { serial: "sn-sea040001" })?.hostname).toBe("sea04-r10-u2");
+  });
+  it("matches a U position inside a multi-U GPU node", () => {
+    // GPU nodes in rack 13 are 4U tall starting at U6, so U8 is the same server.
+    expect(findAsset(assets, { rack: 13, u: 8 })?.hostname).toBe("sea04-r13-u6");
+  });
+  it("returns null for an unknown server", () => {
+    expect(findAsset(assets, { hostname: "sea04-r99-u1" })).toBeNull();
+  });
+});
+
+describe("parseAssetRef and guessPart (LLM fallback)", () => {
+  it("reads hostname and part from free text", () => {
+    const text = "sea04-r12-u18 won't POST, amber light on PSU2";
+    expect(parseAssetRef(text).hostname).toBe("sea04-r12-u18");
+    expect(guessPart(text)).toBe("psu");
+  });
+  it("reads rack and U", () => {
+    expect(parseAssetRef("rack 11 U6 has ECC errors")).toMatchObject({ rack: 11, u: 6 });
+    expect(guessPart("rack 11 U6 has ECC errors")).toBe("dimm");
+  });
+});
+
+describe("fallbackIntent", () => {
+  it("classifies a failure report", () => {
+    const i = fallbackIntent("rack 11 U6 is throwing uncorrectable ECC errors on DIMM B2");
+    expect(i).toMatchObject({ intent: "report_failure", rack: 11, u: 6, suspected_part: "dimm" });
+  });
+  it("classifies repair steps", () => {
+    expect(fallbackIntent("the RMA part arrived for R-0004").step_event).toBe("part_received");
+    expect(fallbackIntent("swapped the PSU").step_event).toBe("part_replaced");
+    expect(fallbackIntent("burn-in passed, looks healthy").step_event).toBe("validation_passed");
+    expect(fallbackIntent("validation failed again").step_event).toBe("validation_failed");
+    expect(fallbackIntent("the RMA part arrived for R-0004").repair_id).toBe("R-0004");
+  });
+  it("classifies a status question", () => {
+    expect(fallbackIntent("what's our availability?").intent).toBe("status_question");
+  });
+});
+
+describe("metrics", () => {
+  it("counts degraded as available and in-repair or down as not", () => {
+    const set = assets.slice(0, 4).map((a, i) => ({ ...a, status: (["in_service", "degraded", "in_repair", "down"] as const)[i] }));
+    expect(availabilityPct(set)).toBe(50);
+  });
+  it("averages time to repair over resolved repairs in the window", () => {
+    const repairs = [
+      repair({ stage: "resolved", opened_at: NOW - 5 * 3_600_000, closed_at: NOW - 3 * 3_600_000 }), // 120 min
+      repair({ stage: "resolved", opened_at: NOW - 2 * 3_600_000, closed_at: NOW - 3_600_000 }), // 60 min
+      repair({ stage: "resolved", opened_at: NOW - 60 * 86_400_000, closed_at: NOW - 59 * 86_400_000 }), // outside window
+      repair({ stage: "awaiting_part" }),
+    ];
+    expect(mttrMinutes(repairs, NOW)).toBe(90);
+    expect(mttrMinutes([], NOW)).toBeNull();
+  });
+});
+
+describe("rmaSla", () => {
+  it("is null for spare-path repairs", () => {
+    expect(rmaSla(repair({ path: "spare" }), 5, NOW)).toBeNull();
+  });
+  it("counts down while waiting on the part and flags a breach after the deadline", () => {
+    const r = repair({ path: "rma", rma_opened_at: NOW - 2 * 60_000 });
+    expect(rmaSla(r, 5, NOW)).toMatchObject({ remaining_ms: 3 * 60_000, breached: false });
+    expect(rmaSla(r, 5, NOW + 4 * 60_000)?.breached).toBe(true);
+  });
+  it("keeps a recorded breach after the part arrives", () => {
+    const r = repair({ path: "rma", rma_opened_at: NOW - 10 * 60_000, stage: "awaiting_replacement", sla_breached: 1 });
+    expect(rmaSla(r, 5, NOW)?.breached).toBe(true);
+  });
+});
+
+describe("pickRepairForEvent", () => {
+  const open = [
+    repair({ id: "R-0004", stage: "awaiting_part" }),
+    repair({ id: "R-0005", stage: "awaiting_replacement" }),
+    repair({ id: "R-0006", stage: "awaiting_replacement" }),
+  ];
+  it("picks the only repair waiting for that step", () => {
+    expect(pickRepairForEvent(open, "part_received")?.id).toBe("R-0004");
+  });
+  it("returns null when two repairs could match and none is named", () => {
+    expect(pickRepairForEvent(open, "part_replaced")).toBeNull();
+    expect(pickRepairForEvent(open, "part_replaced", "r-0006")?.id).toBe("R-0006");
+  });
+  it("refuses an event the named repair isn't waiting for", () => {
+    expect(pickRepairForEvent(open, "part_replaced", "R-0004")).toBeNull();
+  });
+});

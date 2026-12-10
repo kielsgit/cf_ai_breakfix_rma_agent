@@ -1,0 +1,21 @@
+{
+  "name": "cf_ai_breakfix_rma_agent",
+  "version": "0.1.0",
+  "description": "AI-powered break-fix and RMA agent for data center operations on Cloudflare (Workers AI, Workflows, Durable Objects, Pages)",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "deploy:pages": "wrangler pages deploy pages --project-name cf-ai-breakfix-rma-agent",
+    "test": "vitest run",
+    "typecheck": "tsc -p .",
+    "types": "wrangler types"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261209.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
+  },
+  "private": true
+}

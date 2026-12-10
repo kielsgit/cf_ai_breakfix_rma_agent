@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Break-Fix & RMA Agent</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="config.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="logo">BF</span>
+      <div>
+        <h1>Break-Fix &amp; RMA Agent</h1>
+        <p class="sub">Site <span id="site-name">SEA04</span> · mock data · Workers AI + Workflows + Durable Objects</p>
+      </div>
+    </div>
+    <div class="header-right">
+      <span id="conn" class="conn off">connecting</span>
+      <button id="reset" class="ghost" title="Restore the mock site to its starting state">Reset demo</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="chat">
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <div class="chips" id="chips">
+        <button data-text="sea04-r12-u18 won't POST, amber light on PSU2">PSU failure (RMA path)</button>
+        <button data-text="rack 11 U6 is throwing uncorrectable ECC errors on DIMM B2">DIMM errors (spare path)</button>
+        <button data-text="What's our availability and which repairs are open?">Status</button>
+      </div>
+      <form id="chat-form" autocomplete="off">
+        <input id="chat-input" placeholder="Report a failure or a repair update…" maxlength="1000" />
+        <button type="submit">Send</button>
+      </form>
+    </section>
+
+    <section class="board">
+      <div class="metrics" id="metrics"></div>
+      <h2>Open repairs</h2>
+      <div id="open-repairs" class="repairs"></div>
+      <div class="two-col">
+        <div>
+          <h2>Racks</h2>
+          <div id="racks" class="racks"></div>
+          <div class="legend">
+            <span><i class="st in_service"></i>in service</span>
+            <span><i class="st in_repair"></i>in repair</span>
+            <span><i class="st down"></i>down</span>
+          </div>
+        </div>
+        <div>
+          <h2>Spares on site</h2>
+          <table id="spares" class="spares"></table>
+          <h2>Recently closed</h2>
+          <div id="closed-repairs" class="closed"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

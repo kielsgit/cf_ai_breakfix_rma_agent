@@ -1,0 +1,484 @@
+// SiteAgent: one Durable Object per data center site.
+// It is the memory and state of the agent (SQLite): DCIM asset records, spares, repairs with their
+// audit trail, and chat history. It also hosts the real-time chat over WebSockets and starts and
+// signals the repair Workflows.
+import { DurableObject } from "cloudflare:workers";
+import { SEED_HISTORY, SEED_SPARES, seedAssets } from "./data";
+import { answerFromFacts, extractIntent, type ChatTurn, type Intent } from "./llm";
+import {
+  OPEN_STAGES,
+  availabilityPct,
+  findAsset,
+  formatMinutes,
+  guessPart,
+  inWarranty,
+  mttrMinutes,
+  pickRepairForEvent,
+  rmaSla,
+  type Asset,
+  type PartType,
+  type Repair,
+  type RepairStage,
+  type StepEvent,
+} from "./logic";
+
+export interface RepairParams {
+  site: string;
+  repairId: string;
+}
+
+interface ChatMessage {
+  id: number;
+  ts: number;
+  role: "user" | "assistant";
+  kind: "chat" | "step";
+  content: string;
+}
+
+interface RepairEvent {
+  repair_id: string;
+  ts: number;
+  message: string;
+}
+
+const VENDOR_RMA_PREFIX: Record<string, string> = { Dell: "DL", Supermicro: "SM" };
+
+const HELP =
+  "Report a failure with the hostname (for example sea04-r12-u18) or rack and U, plus the symptom. " +
+  "Then tell me when an RMA part arrives, when the part is replaced, and whether validation passed. " +
+  "You can also ask about availability, open repairs, spares, or SLAs.";
+
+export class SiteAgent extends DurableObject<Env> {
+  private sql: SqlStorage;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    ctx.blockConcurrencyWhile(async () => this.migrate());
+  }
+
+  // ---------- Storage ----------
+
+  private migrate() {
+    const ddl = [
+      `CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)`,
+      `CREATE TABLE IF NOT EXISTS assets (serial TEXT PRIMARY KEY, hostname TEXT UNIQUE, rack INTEGER, u INTEGER,
+        height INTEGER, model TEXT, vendor TEXT, status TEXT, warranty_end TEXT)`,
+      `CREATE TABLE IF NOT EXISTS spares (part TEXT PRIMARY KEY, qty INTEGER)`,
+      `CREATE TABLE IF NOT EXISTS repairs (id TEXT PRIMARY KEY, workflow_id TEXT, serial TEXT, hostname TEXT,
+        symptom TEXT, part TEXT, stage TEXT, path TEXT, rma_number TEXT, rma_opened_at INTEGER,
+        sla_breached INTEGER DEFAULT 0, attempts INTEGER DEFAULT 1, opened_at INTEGER, closed_at INTEGER)`,
+      `CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, repair_id TEXT, ts INTEGER, message TEXT)`,
+      `CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, role TEXT, kind TEXT, content TEXT)`,
+    ];
+    for (const q of ddl) this.sql.exec(q);
+  }
+
+  private meta(key: string): string | null {
+    const row = this.sql.exec<{ value: string }>(`SELECT value FROM meta WHERE key = ?`, key).toArray()[0];
+    return row ? row.value : null;
+  }
+
+  private setMeta(key: string, value: string | null) {
+    if (value == null) this.sql.exec(`DELETE FROM meta WHERE key = ?`, key);
+    else this.sql.exec(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value);
+  }
+
+  /** Seeds the mock site on first use. */
+  private ensureSeeded(site: string) {
+    if (this.meta("site")) return;
+    const now = Date.now();
+    const assets = seedAssets(site);
+    for (const a of assets) {
+      this.sql.exec(
+        `INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        a.serial, a.hostname, a.rack, a.u, a.height, a.model, a.vendor, a.status, a.warranty_end,
+      );
+    }
+    for (const [part, qty] of Object.entries(SEED_SPARES)) this.sql.exec(`INSERT INTO spares VALUES (?, ?)`, part, qty);
+    let n = 0;
+    for (const h of SEED_HISTORY) {
+      const a = assets[h.hostOffset];
+      const id = `R-${String(++n).padStart(4, "0")}`;
+      const opened = now - h.daysAgo * 86_400_000;
+      const closed = opened + h.hours * 3_600_000;
+      const rma = h.path === "rma" ? `${VENDOR_RMA_PREFIX[a.vendor] ?? "RMA"}-${40000 + n * 137}` : null;
+      this.sql.exec(
+        `INSERT INTO repairs VALUES (?, ?, ?, ?, ?, ?, 'resolved', ?, ?, ?, 0, 1, ?, ?)`,
+        id, `seed-${id}`, a.serial, a.hostname, h.symptom, h.part, h.path, rma, h.path === "rma" ? opened : null, opened, closed,
+      );
+      this.logEvent(id, `Repair opened: ${h.symptom}`, opened);
+      this.logEvent(id, `Resolved; ${a.hostname} back in service`, closed);
+    }
+    this.setMeta("site", site.toUpperCase());
+    this.setMeta("repair_seq", String(n));
+  }
+
+  private assets(): Asset[] {
+    return this.sql.exec(`SELECT * FROM assets ORDER BY rack, u`).toArray() as unknown as Asset[];
+  }
+
+  private repairs(): Repair[] {
+    return this.sql.exec(`SELECT * FROM repairs ORDER BY opened_at DESC`).toArray() as unknown as Repair[];
+  }
+
+  private repair(id: string): Repair {
+    const r = this.sql.exec(`SELECT * FROM repairs WHERE id = ?`, id).toArray()[0] as unknown as Repair | undefined;
+    if (!r) throw new Error(`Unknown repair ${id}`);
+    return r;
+  }
+
+  private openRepairs(): Repair[] {
+    return this.repairs().filter((r) => OPEN_STAGES.includes(r.stage));
+  }
+
+  private spares(): Record<string, number> {
+    const rows = this.sql.exec<{ part: string; qty: number }>(`SELECT part, qty FROM spares`).toArray();
+    return Object.fromEntries(rows.map((r) => [r.part, r.qty]));
+  }
+
+  private logEvent(repairId: string, message: string, ts = Date.now()) {
+    this.sql.exec(`INSERT INTO events (repair_id, ts, message) VALUES (?, ?, ?)`, repairId, ts, message);
+  }
+
+  private setStage(repairId: string, stage: RepairStage) {
+    this.sql.exec(`UPDATE repairs SET stage = ? WHERE id = ?`, stage, repairId);
+  }
+
+  private setAssetStatus(serial: string, status: Asset["status"]) {
+    this.sql.exec(`UPDATE assets SET status = ? WHERE serial = ?`, status, serial);
+  }
+
+  private slaMinutes(): number {
+    return Number(this.env.RMA_SLA_MINUTES) || 5;
+  }
+
+  // ---------- State for the UI ----------
+
+  getState(site: string) {
+    this.ensureSeeded(site);
+    const now = Date.now();
+    const assets = this.assets();
+    const repairs = this.repairs();
+    const open = repairs.filter((r) => OPEN_STAGES.includes(r.stage));
+    const recent = repairs.filter((r) => !OPEN_STAGES.includes(r.stage)).slice(0, 5);
+    const shown = [...open, ...recent];
+    const events = shown.length
+      ? (this.sql
+          .exec(`SELECT repair_id, ts, message FROM events WHERE repair_id IN (${shown.map(() => "?").join(",")}) ORDER BY ts`, ...shown.map((r) => r.id))
+          .toArray() as unknown as RepairEvent[])
+      : [];
+    const sla = this.slaMinutes();
+    return {
+      site: this.meta("site"),
+      now,
+      sla_minutes: sla,
+      metrics: {
+        availability_pct: availabilityPct(assets),
+        assets_total: assets.length,
+        assets_out: assets.filter((a) => a.status === "in_repair" || a.status === "down").length,
+        open_repairs: open.length,
+        mttr_30d: formatMinutes(mttrMinutes(repairs, now)),
+        sla_breaches_open: open.filter((r) => rmaSla(r, sla, now)?.breached).length,
+      },
+      spares: this.spares(),
+      assets,
+      repairs: shown.map((r) => ({
+        ...r,
+        sla: rmaSla(r, sla, now),
+        events: events.filter((e) => e.repair_id === r.id).map(({ ts, message }) => ({ ts, message })),
+      })),
+      messages: (this.sql.exec(`SELECT * FROM messages ORDER BY id DESC LIMIT 40`).toArray() as unknown as ChatMessage[]).reverse(),
+    };
+  }
+
+  /** Facts computed in code, handed to the LLM so its answers can only restate them. */
+  private facts(site: string): string {
+    const s = this.getState(site);
+    const lines = [
+      `Site ${s.site}: availability ${s.metrics.availability_pct}% (${s.metrics.assets_out} of ${s.metrics.assets_total} servers out of service).`,
+      `Open repairs: ${s.metrics.open_repairs}. Open vendor SLA breaches: ${s.metrics.sla_breaches_open}. MTTR over 30 days: ${s.metrics.mttr_30d}.`,
+      `Spares on site: ${Object.entries(s.spares).map(([p, q]) => `${p} ${q}`).join(", ")}.`,
+    ];
+    for (const r of s.repairs.filter((x) => OPEN_STAGES.includes(x.stage))) {
+      const sla = r.sla ? (r.sla.breached ? ", vendor SLA BREACHED" : `, ${Math.ceil(r.sla.remaining_ms / 60000)} min left on vendor SLA`) : "";
+      lines.push(`${r.id}: ${r.hostname}, ${r.part}, stage ${r.stage}${r.rma_number ? `, RMA ${r.rma_number}` : ""}${sla}.`);
+    }
+    return lines.join("\n");
+  }
+
+  // ---------- Real-time chat (WebSockets, hibernation API) ----------
+
+  async fetch(request: Request): Promise<Response> {
+    const site = new URL(request.url).searchParams.get("site") ?? "SEA04";
+    this.ensureSeeded(site);
+    if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected WebSocket", { status: 426 });
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ site });
+    server.send(JSON.stringify({ type: "state", state: this.getState(site) }));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
+    const { site } = ws.deserializeAttachment() as { site: string };
+    let msg: { type?: string; text?: string; repairId?: string; event?: StepEvent };
+    try {
+      msg = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data));
+    } catch {
+      return;
+    }
+    if (msg.type === "chat" && msg.text?.trim()) await this.chat(site, msg.text.trim().slice(0, 1000));
+    if (msg.type === "action" && msg.repairId && msg.event) {
+      const reply = await this.sendStepEvent(site, msg.event, msg.repairId);
+      this.say(reply, "step");
+      this.broadcastState(site);
+    }
+  }
+
+  async webSocketClose(ws: WebSocket, code: number) {
+    try {
+      ws.close(code, "closing");
+    } catch {
+      /* already closed */
+    }
+  }
+
+  private broadcast(payload: unknown) {
+    const text = JSON.stringify(payload);
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(text);
+      } catch {
+        /* socket gone */
+      }
+    }
+  }
+
+  private broadcastState(site: string) {
+    this.broadcast({ type: "state", state: this.getState(site) });
+  }
+
+  private say(content: string, kind: "chat" | "step" = "chat", role: "user" | "assistant" = "assistant") {
+    const ts = Date.now();
+    this.sql.exec(`INSERT INTO messages (ts, role, kind, content) VALUES (?, ?, ?, ?)`, ts, role, kind, content);
+    this.broadcast({ type: "message", message: { ts, role, kind, content } });
+  }
+
+  private history(): ChatTurn[] {
+    const rows = this.sql
+      .exec(`SELECT role, content FROM messages WHERE kind = 'chat' ORDER BY id DESC LIMIT 6`)
+      .toArray() as unknown as ChatTurn[];
+    return rows.reverse();
+  }
+
+  // ---------- The agent ----------
+
+  /** Handles one chat message from an engineer. Also exposed over HTTP for testing with curl. */
+  async chat(site: string, text: string): Promise<string> {
+    this.ensureSeeded(site);
+    const history = this.history();
+    this.say(text, "chat", "user");
+    const openSummary = this.openRepairs()
+      .map((r) => `${r.id} ${r.hostname} ${r.part} ${r.stage}`)
+      .join("; ");
+    const intent = await extractIntent(this.env.AI, site.toUpperCase(), history, text, openSummary);
+
+    let reply: string;
+    const pending = this.meta("pending_report");
+    const namesNewAsset = Boolean(intent.hostname || intent.serial || (intent.rack != null && intent.u != null));
+    if (
+      pending &&
+      !namesNewAsset &&
+      intent.intent !== "step_update" &&
+      intent.intent !== "status_question" &&
+      (intent.suspected_part || guessPart(text))
+    ) {
+      // The engineer is answering "which part?" for a failure reported in the previous message.
+      const p = JSON.parse(pending) as { serial: string; symptom: string };
+      reply = await this.openRepair(site, p.serial, p.symptom, (intent.suspected_part ?? guessPart(text))!);
+    } else if (intent.intent === "report_failure") {
+      reply = await this.reportFailure(site, intent);
+    } else if (intent.intent === "step_update" && intent.step_event) {
+      reply = await this.sendStepEvent(site, intent.step_event, intent.repair_id);
+    } else if (intent.intent === "status_question") {
+      reply = await answerFromFacts(this.env.AI, text, this.facts(site));
+    } else {
+      reply = intent.reply ?? HELP;
+    }
+    this.say(reply);
+    this.broadcastState(site);
+    return reply;
+  }
+
+  private async reportFailure(site: string, intent: Intent): Promise<string> {
+    const asset = findAsset(this.assets(), intent);
+    if (!asset) {
+      const named = intent.hostname ?? intent.serial ?? (intent.rack != null && intent.u != null ? `rack ${intent.rack} U${intent.u}` : null);
+      if (named) return `I can't find ${named} in the DCIM records for ${site.toUpperCase()}. Check the hostname, serial, or rack and U.`;
+      return intent.reply ?? `Which server? Give me the hostname (for example ${site.toLowerCase()}-r12-u18) or the rack and U position.`;
+    }
+    const existing = this.openRepairs().find((r) => r.serial === asset.serial);
+    if (existing) return `${existing.id} is already open on ${asset.hostname} (stage: ${existing.stage.replace(/_/g, " ")}).`;
+    const symptom = intent.symptom ?? "No symptom given";
+    const part = intent.suspected_part ?? guessPart(symptom);
+    if (!part) {
+      this.setMeta("pending_report", JSON.stringify({ serial: asset.serial, symptom }));
+      return `Found ${asset.hostname} (${asset.vendor} ${asset.model}, ${asset.serial}). Which part do you suspect: PSU, DIMM, NVMe, fan, NIC, optic, GPU, or motherboard?`;
+    }
+    return this.openRepair(site, asset.serial, symptom, part);
+  }
+
+  private async openRepair(site: string, serial: string, symptom: string, part: PartType): Promise<string> {
+    this.setMeta("pending_report", null);
+    const asset = this.assets().find((a) => a.serial === serial)!;
+    const seq = Number(this.meta("repair_seq") ?? "0") + 1;
+    this.setMeta("repair_seq", String(seq));
+    const id = `R-${String(seq).padStart(4, "0")}`;
+    const workflowId = `${site}-${id}-${Date.now().toString(36)}`.toLowerCase();
+    const now = Date.now();
+    this.sql.exec(
+      `INSERT INTO repairs (id, workflow_id, serial, hostname, symptom, part, stage, path, rma_number, rma_opened_at, sla_breached, attempts, opened_at, closed_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'verifying', NULL, NULL, NULL, 0, 1, ?, NULL)`,
+      id, workflowId, serial, asset.hostname, symptom, part, now,
+    );
+    this.logEvent(id, `Repair opened from chat: ${symptom}`);
+    await this.env.REPAIR_WORKFLOW.create({ id: workflowId, params: { site: site.toUpperCase(), repairId: id } satisfies RepairParams });
+    const warranty = inWarranty(asset, now) ? `in warranty until ${asset.warranty_end}` : `OUT of warranty since ${asset.warranty_end}`;
+    return `Opened ${id} for ${asset.hostname} (${asset.vendor} ${asset.model}, ${asset.serial}). Suspected part: ${part.toUpperCase()}. Asset is ${warranty}. The repair workflow is verifying the DCIM record and checking spares now.`;
+  }
+
+  private async sendStepEvent(site: string, event: StepEvent, repairId?: string | null): Promise<string> {
+    this.ensureSeeded(site);
+    const open = this.openRepairs();
+    const repair = pickRepairForEvent(open, event, repairId);
+    const label = event.replace(/_/g, " ");
+    if (!repair) {
+      if (open.length === 0) return "There are no open repairs right now.";
+      const list = open.map((r) => `${r.id} (${r.hostname}, ${r.stage.replace(/_/g, " ")})`).join(", ");
+      return repairId
+        ? `${repairId} isn't waiting for "${label}". Open repairs: ${list}.`
+        : `Which repair is that for? Open repairs: ${list}.`;
+    }
+    const instance = await this.env.REPAIR_WORKFLOW.get(repair.workflow_id);
+    if (event === "validation_passed" || event === "validation_failed") {
+      await instance.sendEvent({ type: "validation_result", payload: { passed: event === "validation_passed" } });
+    } else {
+      await instance.sendEvent({ type: event, payload: { at: Date.now() } });
+    }
+    this.logEvent(repair.id, `Engineer reported: ${label}`);
+    return `Got it. Recorded "${label}" on ${repair.id} (${repair.hostname}).`;
+  }
+
+  // ---------- Steps called by the RepairWorkflow (RPC) ----------
+
+  async wfVerify(site: string, repairId: string) {
+    this.ensureSeeded(site);
+    const r = this.repair(repairId);
+    const asset = this.assets().find((a) => a.serial === r.serial);
+    if (!asset) {
+      this.logEvent(repairId, `Serial ${r.serial} not found in DCIM`);
+      return { found: false };
+    }
+    this.setAssetStatus(asset.serial, "in_repair");
+    this.logEvent(repairId, `DCIM record verified: ${asset.hostname}, rack ${asset.rack} U${asset.u}, ${asset.serial}. Marked in repair.`);
+    this.broadcastState(site);
+    return { found: true, vendor: asset.vendor };
+  }
+
+  async wfUseSpare(site: string, repairId: string): Promise<boolean> {
+    const r = this.repair(repairId);
+    const qty = this.spares()[r.part] ?? 0;
+    if (qty <= 0) {
+      this.logEvent(repairId, `No ${r.part.toUpperCase()} spares on site`);
+      return false;
+    }
+    this.sql.exec(`UPDATE spares SET qty = qty - 1 WHERE part = ?`, r.part);
+    this.sql.exec(`UPDATE repairs SET path = 'spare' WHERE id = ?`, repairId);
+    this.setStage(repairId, "awaiting_replacement");
+    this.logEvent(repairId, `Reserved 1 ${r.part.toUpperCase()} spare (${qty - 1} left). Failed part goes back to the vendor to replenish stock.`);
+    this.say(`${repairId}: a ${r.part.toUpperCase()} spare is on site and reserved for ${r.hostname}. Swap the part, then tell me when it's replaced.`, "step");
+    this.broadcastState(site);
+    return true;
+  }
+
+  async wfOpenRma(site: string, repairId: string) {
+    const r = this.repair(repairId);
+    const asset = this.assets().find((a) => a.serial === r.serial);
+    const prefix = VENDOR_RMA_PREFIX[asset?.vendor ?? ""] ?? "RMA";
+    const rma = `${prefix}-${Math.floor(40000 + Math.random() * 59999)}`;
+    const now = Date.now();
+    this.sql.exec(`UPDATE repairs SET path = 'rma', rma_number = ?, rma_opened_at = ? WHERE id = ?`, rma, now, repairId);
+    this.setStage(repairId, "awaiting_part");
+    this.logEvent(repairId, `Opened vendor RMA ${rma} with ${asset?.vendor ?? "vendor"}. Vendor SLA: ${this.slaMinutes()} min.`);
+    this.say(`${repairId}: no ${r.part.toUpperCase()} spare on site, so I opened RMA ${rma} with ${asset?.vendor ?? "the vendor"}. Vendor SLA for the part is ${this.slaMinutes()} min. Tell me when it arrives.`, "step");
+    this.broadcastState(site);
+    return rma;
+  }
+
+  async wfSlaBreach(site: string, repairId: string) {
+    const r = this.repair(repairId);
+    this.sql.exec(`UPDATE repairs SET sla_breached = 1 WHERE id = ?`, repairId);
+    this.logEvent(repairId, `Vendor SLA breached on RMA ${r.rma_number}. Escalated to vendor account team.`);
+    this.say(`${repairId}: vendor SLA breached on RMA ${r.rma_number}. I escalated it to the vendor account team and flagged it for the weekly vendor review.`, "step");
+    this.broadcastState(site);
+  }
+
+  async wfPartReceived(site: string, repairId: string) {
+    this.setStage(repairId, "awaiting_replacement");
+    this.logEvent(repairId, "RMA part received on site");
+    this.say(`${repairId}: RMA part is on site. Swap it, then tell me when it's replaced.`, "step");
+    this.broadcastState(site);
+  }
+
+  async wfReplaced(site: string, repairId: string) {
+    this.setStage(repairId, "awaiting_validation");
+    this.logEvent(repairId, "Part replaced. Waiting on burn-in and health checks.");
+    this.say(`${repairId}: part replaced. Run burn-in and health checks, then tell me if validation passed or failed.`, "step");
+    this.broadcastState(site);
+  }
+
+  async wfValidationFailed(site: string, repairId: string) {
+    this.sql.exec(`UPDATE repairs SET attempts = attempts + 1 WHERE id = ?`, repairId);
+    this.setStage(repairId, "awaiting_replacement");
+    this.logEvent(repairId, "Validation failed. Reseat or replace the part again.");
+    this.say(`${repairId}: validation failed. Reseat or replace the part, then tell me when it's done. One more failure escalates to vendor engineering.`, "step");
+    this.broadcastState(site);
+  }
+
+  async wfClose(site: string, repairId: string, outcome: "resolved" | "escalated") {
+    const r = this.repair(repairId);
+    const now = Date.now();
+    this.sql.exec(`UPDATE repairs SET stage = ?, closed_at = ? WHERE id = ?`, outcome, now, repairId);
+    if (outcome === "resolved") {
+      this.setAssetStatus(r.serial, "in_service");
+      const minutes = Math.round((now - r.opened_at) / 60000);
+      this.logEvent(repairId, `Resolved in ${formatMinutes(minutes)}. ${r.hostname} back in service.`);
+      this.say(`${repairId}: validation passed. ${r.hostname} is back in service. Time to repair: ${formatMinutes(minutes)}.`, "step");
+    } else {
+      this.setAssetStatus(r.serial, "down");
+      this.logEvent(repairId, "Escalated to vendor engineering after repeated validation failures. Asset stays down.");
+      this.say(`${repairId}: escalated to vendor engineering. ${r.hostname} stays out of service.`, "step");
+    }
+    this.broadcastState(site);
+  }
+
+  // ---------- Demo reset ----------
+
+  async reset(site: string) {
+    for (const r of this.openRepairs()) {
+      try {
+        const instance = await this.env.REPAIR_WORKFLOW.get(r.workflow_id);
+        await instance.terminate();
+      } catch {
+        /* already finished */
+      }
+    }
+    for (const t of ["meta", "assets", "spares", "repairs", "events", "messages"]) this.sql.exec(`DROP TABLE IF EXISTS ${t}`);
+    this.migrate();
+    this.ensureSeeded(site);
+    this.broadcastState(site);
+    return { ok: true };
+  }
+}

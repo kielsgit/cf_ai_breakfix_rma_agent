@@ -1,0 +1,165 @@
+// Workers AI (Llama 3.3). The model reads what the engineer typed and turns it into a structured intent.
+// It never decides repair outcomes or computes metrics; the Durable Object and the Workflow do that.
+import { PART_TYPES, guessPart, isPartType, isStepEvent, parseAssetRef, type PartType, type StepEvent } from "./logic";
+
+export const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+
+export type IntentKind = "report_failure" | "step_update" | "status_question" | "other";
+
+export interface Intent {
+  intent: IntentKind;
+  hostname: string | null;
+  rack: number | null;
+  u: number | null;
+  serial: string | null;
+  symptom: string | null;
+  suspected_part: PartType | null;
+  step_event: StepEvent | null;
+  repair_id: string | null;
+  reply: string | null;
+  source: "llm" | "fallback";
+}
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+const INTENT_SCHEMA = {
+  type: "object",
+  properties: {
+    intent: { type: "string", enum: ["report_failure", "step_update", "status_question", "other"] },
+    hostname: { type: ["string", "null"] },
+    rack: { type: ["integer", "null"] },
+    u: { type: ["integer", "null"] },
+    serial: { type: ["string", "null"] },
+    symptom: { type: ["string", "null"] },
+    suspected_part: { type: ["string", "null"], enum: [...PART_TYPES, null] },
+    step_event: {
+      type: ["string", "null"],
+      enum: ["part_received", "part_replaced", "validation_passed", "validation_failed", null],
+    },
+    repair_id: { type: ["string", "null"] },
+    reply: { type: ["string", "null"] },
+  },
+  required: ["intent"],
+};
+
+function systemPrompt(site: string, openRepairs: string): string {
+  return `You are the break-fix assistant for data center site ${site}. On-site engineers report hardware failures and repair progress in chat.
+Return ONLY a JSON object that matches the schema. Classify the latest message:
+- report_failure: a new hardware problem on a server. Extract hostname (format ${site.toLowerCase()}-r<rack>-u<u>), or rack and U position, or serial (format SN-...). Put the symptom in the engineer's words. Pick suspected_part from: ${PART_TYPES.join(", ")}. Use null when unsure.
+- step_update: progress on an open repair. step_event is part_received (RMA part arrived), part_replaced (part swapped), validation_passed, or validation_failed. Set repair_id (format R-0001) if the engineer names one or only one repair fits.
+- status_question: asks about availability, open repairs, spares, SLAs, MTTR, or a specific repair.
+- other: anything else.
+reply: one short sentence to the engineer, only to ask for missing details (for example, which server). Never invent repair numbers, counts, or statuses.
+Open repairs right now: ${openRepairs || "none"}.`;
+}
+
+function asIntent(raw: Record<string, unknown>): Intent {
+  const kind = raw.intent;
+  const intent: IntentKind =
+    kind === "report_failure" || kind === "step_update" || kind === "status_question" ? kind : "other";
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : null);
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  return {
+    intent,
+    hostname: str(raw.hostname)?.toLowerCase() ?? null,
+    rack: num(raw.rack),
+    u: num(raw.u),
+    serial: str(raw.serial)?.toUpperCase() ?? null,
+    symptom: str(raw.symptom),
+    suspected_part: isPartType(raw.suspected_part) ? raw.suspected_part : null,
+    step_event: isStepEvent(raw.step_event) ? raw.step_event : null,
+    repair_id: str(raw.repair_id)?.toUpperCase() ?? null,
+    reply: str(raw.reply),
+    source: "llm",
+  };
+}
+
+/** Rule-based parser. Used when Workers AI is unreachable (for example in local dev without login). */
+export function fallbackIntent(text: string): Intent {
+  const t = text.toLowerCase();
+  const ref = parseAssetRef(text);
+  const repairId = text.match(/\bR-\d{4}\b/i)?.[0].toUpperCase() ?? null;
+  let step_event: StepEvent | null = null;
+  if (/\b(fail(ed)? validation|validation fail(ed)?|still (failing|down|broken))\b/.test(t)) step_event = "validation_failed";
+  else if (/\b(validat(ed|ion passed)|passed|healthy|back in service|burn-?in (passed|ok))\b/.test(t)) step_event = "validation_passed";
+  else if (/\b(replaced|swapped|installed)\b/.test(t)) step_event = "part_replaced";
+  else if (/\b(arrived|received|delivered)\b/.test(t)) step_event = "part_received";
+
+  const hasAsset = Boolean(ref.hostname || ref.serial || (ref.rack != null && ref.u != null));
+  let intent: IntentKind = "other";
+  if (step_event) intent = "step_update";
+  else if (/\b(availability|status|mttr|open repairs?|spares?|sla|how many|summary)\b/.test(t)) intent = "status_question";
+  else if (hasAsset) intent = "report_failure";
+
+  return {
+    intent,
+    hostname: ref.hostname ?? null,
+    rack: ref.rack ?? null,
+    u: ref.u ?? null,
+    serial: ref.serial ?? null,
+    symptom: intent === "report_failure" ? text.trim() : null,
+    suspected_part: guessPart(text),
+    step_event,
+    repair_id: repairId,
+    reply: null,
+    source: "fallback",
+  };
+}
+
+export async function extractIntent(
+  ai: Ai,
+  site: string,
+  history: ChatTurn[],
+  text: string,
+  openRepairs: string,
+): Promise<Intent> {
+  try {
+    const result = (await ai.run(MODEL, {
+      messages: [
+        { role: "system", content: systemPrompt(site, openRepairs) },
+        ...history.slice(-6),
+        { role: "user", content: text },
+      ],
+      response_format: { type: "json_schema", json_schema: INTENT_SCHEMA },
+      temperature: 0,
+      max_tokens: 400,
+    })) as { response?: unknown };
+    const body = result.response;
+    const raw = typeof body === "string" ? JSON.parse(body) : body;
+    if (raw && typeof raw === "object") {
+      const intent = asIntent(raw as Record<string, unknown>);
+      // Keep the engineer's own words if the model dropped them.
+      if (intent.intent === "report_failure" && !intent.symptom) intent.symptom = text.trim();
+      if (intent.intent === "report_failure" && !intent.suspected_part) intent.suspected_part = guessPart(text);
+      return intent;
+    }
+  } catch (err) {
+    console.warn("Workers AI intent extraction failed, using fallback parser:", String(err));
+  }
+  return fallbackIntent(text);
+}
+
+/** Answers a status question in plain language, using only facts computed in code. */
+export async function answerFromFacts(ai: Ai, question: string, facts: string): Promise<string> {
+  try {
+    const result = (await ai.run(MODEL, {
+      messages: [
+        {
+          role: "system",
+          content:
+            "You answer questions from data center engineers. Use ONLY the facts provided. Do not invent or recalculate numbers. Answer in 1-3 short sentences.",
+        },
+        { role: "user", content: `Facts:\n${facts}\n\nQuestion: ${question}` },
+      ],
+      temperature: 0.2,
+      max_tokens: 200,
+    })) as { response?: unknown };
+    if (typeof result.response === "string" && result.response.trim()) return result.response.trim();
+  } catch (err) {
+    console.warn("Workers AI answer failed, returning facts directly:", String(err));
+  }
+  return facts;
+}

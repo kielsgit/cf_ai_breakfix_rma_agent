@@ -1,0 +1,52 @@
+// Worker entry point: routes the API and real-time chat to the right site's Durable Object.
+import type { SiteAgent } from "./site";
+
+export { SiteAgent } from "./site";
+export { RepairWorkflow } from "./workflow";
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+};
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...CORS } });
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
+
+    // /api/sites/:site/(ws|state|chat|reset)
+    const m = url.pathname.match(/^\/api\/sites\/([A-Za-z]{3}\d{2})\/(ws|state|chat|reset)$/);
+    if (!m) {
+      if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
+      return env.ASSETS.fetch(request); // the Pages UI, for local dev on one origin
+    }
+    const site = m[1].toUpperCase();
+    const stub = env.SITE.get(env.SITE.idFromName(site)) as unknown as DurableObjectStub<SiteAgent>;
+
+    switch (m[2]) {
+      case "ws": {
+        if (request.headers.get("Upgrade") !== "websocket") return json({ error: "Expected WebSocket upgrade" }, 426);
+        const target = new URL(request.url);
+        target.searchParams.set("site", site);
+        return stub.fetch(new Request(target.toString(), request));
+      }
+      case "state":
+        return json(await stub.getState(site));
+      case "chat": {
+        if (request.method !== "POST") return json({ error: "POST required" }, 405);
+        const body = (await request.json().catch(() => ({}))) as { text?: string };
+        if (!body.text?.trim()) return json({ error: "text is required" }, 400);
+        const reply = await stub.chat(site, body.text.trim().slice(0, 1000));
+        return json({ reply });
+      }
+      case "reset":
+        if (request.method !== "POST") return json({ error: "POST required" }, 405);
+        return json(await stub.reset(site));
+    }
+    return json({ error: "Not found" }, 404);
+  },
+} satisfies ExportedHandler<Env>;

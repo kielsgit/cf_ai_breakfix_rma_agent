@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cf-ai-breakfix-rma-agent",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+
+  // Workers AI: Llama 3.3 for intent extraction and plain-language answers
+  "ai": { "binding": "AI" },
+
+  // One Durable Object per data center site: assets, spares, repairs, chat memory (SQLite)
+  "durable_objects": {
+    "bindings": [{ "name": "SITE", "class_name": "SiteAgent" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SiteAgent"] }],
+
+  // One Workflow instance per repair: verify, spare or RMA, replace, validate, close
+  "workflows": [
+    { "name": "repair-workflow", "binding": "REPAIR_WORKFLOW", "class_name": "RepairWorkflow" }
+  ],
+
+  // The chat UI lives in ./pages and deploys to Cloudflare Pages.
+  // The Worker also serves it so `wrangler dev` runs everything on one origin.
+  "assets": { "directory": "./pages", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+
+  "vars": {
+    // Vendor SLA for an RMA part to arrive. Minutes, kept short so the escalation shows in a demo.
+    "RMA_SLA_MINUTES": "5"
+  }
+}
