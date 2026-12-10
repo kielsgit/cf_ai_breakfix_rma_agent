@@ -75,3 +75,23 @@ Both live in `src/llm.ts`.
 ## Further prompts
 
 Prompts added after the initial build are recorded below.
+
+## 5. Fixing a misclassified failure report found in live testing
+
+After deploying to Cloudflare, I tested the live app and pasted the chat transcript back to the AI:
+
+> sea04-r12-u18 won't POST, amber light on PSU2
+> 03:38 PM
+> There are no spare PSUs available on site. The server sea04-r12-u18 is experiencing a problem with PSU2, indicated by an amber light and failure to POST.
+> 03:38 PM
+> What's our availability and which repairs are open?
+> 03:39 PM
+> The availability at Site SEA04 is 100%. There are 0 open repairs and 0 open vendor SLA breaches.
+> 03:39 PM
+
+**Result:** The AI diagnosed that Llama 3.3 had classified the failure report as a status question, so the agent answered from the spares list and never started a repair workflow. It made two changes in `src/llm.ts`:
+
+1. **Few-shot examples and a clearer rule in the intent prompt**: a message that names a server and describes a symptom is always a failure report.
+2. **A deterministic check on the model's output** (`reconcileIntent`): if the message names a server, has no repair-step words, and isn't phrased as a question, the agent treats it as a failure report whatever the model returned, and fills any fields the model missed from the rule-based parser. This follows the project's principle that code validates the model before the agent acts.
+
+It added four unit tests, including the exact message from the live transcript (22 tests passing).

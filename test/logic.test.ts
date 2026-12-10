@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { seedAssets } from "../src/data";
-import { fallbackIntent } from "../src/llm";
+import { fallbackIntent, reconcileIntent, type Intent } from "../src/llm";
 import {
   availabilityPct,
   findAsset,
@@ -123,5 +123,38 @@ describe("pickRepairForEvent", () => {
   });
   it("refuses an event the named repair isn't waiting for", () => {
     expect(pickRepairForEvent(open, "part_replaced", "R-0004")).toBeNull();
+  });
+});
+
+describe("reconcileIntent (checks the model's answer before acting)", () => {
+  const llm = (over: Partial<Intent>): Intent => ({
+    intent: "other", hostname: null, rack: null, u: null, serial: null, symptom: null, suspected_part: null,
+    step_event: null, repair_id: null, reply: null, source: "llm", ...over,
+  });
+
+  it("turns a failure report the model called a status question into a repair", () => {
+    // Seen live: Llama 3.3 answered this from the spares list instead of opening a repair.
+    const text = "sea04-r12-u18 won't POST, amber light on PSU2";
+    const out = reconcileIntent(llm({ intent: "status_question", reply: "There are no spare PSUs." }), fallbackIntent(text), text);
+    expect(out).toMatchObject({ intent: "report_failure", hostname: "sea04-r12-u18", suspected_part: "psu", reply: null });
+    expect(out.symptom).toBe(text);
+  });
+
+  it("leaves a real question about a server alone", () => {
+    const text = "is sea04-r12-u18 still waiting on its RMA?";
+    expect(reconcileIntent(llm({ intent: "status_question" }), fallbackIntent(text), text).intent).toBe("status_question");
+  });
+
+  it("keeps the model's fields and fills only what it missed", () => {
+    const text = "rack 11 U6 is throwing ECC errors on DIMM B2";
+    const out = reconcileIntent(llm({ intent: "report_failure", rack: 11, u: 6 }), fallbackIntent(text), text);
+    expect(out).toMatchObject({ intent: "report_failure", rack: 11, u: 6, suspected_part: "dimm" });
+  });
+
+  it("fills a missing step event from the rules", () => {
+    const text = "swapped the PSU on R-0004";
+    expect(reconcileIntent(llm({ intent: "step_update" }), fallbackIntent(text), text)).toMatchObject({
+      intent: "step_update", step_event: "part_replaced", repair_id: "R-0004",
+    });
   });
 });

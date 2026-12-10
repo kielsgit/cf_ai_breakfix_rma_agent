@@ -52,7 +52,14 @@ Return ONLY a JSON object that matches the schema. Classify the latest message:
 - step_update: progress on an open repair. step_event is part_received (RMA part arrived), part_replaced (part swapped), validation_passed, or validation_failed. Set repair_id (format R-0001) if the engineer names one or only one repair fits.
 - status_question: asks about availability, open repairs, spares, SLAs, MTTR, or a specific repair.
 - other: anything else.
+A message that names a server and describes a symptom (won't POST, amber light, errors, down, overheating, link flapping) is ALWAYS report_failure, even if it mentions a part. status_question is only for questions about the site or an existing repair.
 reply: one short sentence to the engineer, only to ask for missing details (for example, which server). Never invent repair numbers, counts, or statuses.
+Examples:
+"${site.toLowerCase()}-r12-u18 won't POST, amber light on PSU2" -> {"intent":"report_failure","hostname":"${site.toLowerCase()}-r12-u18","symptom":"won't POST, amber light on PSU2","suspected_part":"psu"}
+"rack 11 U6 is throwing ECC errors on DIMM B2" -> {"intent":"report_failure","rack":11,"u":6,"symptom":"throwing ECC errors on DIMM B2","suspected_part":"dimm"}
+"the RMA part arrived for R-0004" -> {"intent":"step_update","step_event":"part_received","repair_id":"R-0004"}
+"burn-in passed" -> {"intent":"step_update","step_event":"validation_passed"}
+"how many PSU spares do we have?" -> {"intent":"status_question"}
 Open repairs right now: ${openRepairs || "none"}.`;
 }
 
@@ -109,6 +116,34 @@ export function fallbackIntent(text: string): Intent {
   };
 }
 
+/**
+ * Checks the model's answer against deterministic rules before the agent acts on it.
+ * If the message names a server, has no repair-step words, and isn't phrased as a question,
+ * it is a failure report, whatever the model said. Fields the model missed are filled from the parser.
+ */
+export function reconcileIntent(llm: Intent, rules: Intent, text: string): Intent {
+  const out: Intent = { ...llm };
+  const isQuestion = /\?\s*$/.test(text.trim());
+  if (rules.intent === "report_failure" && !isQuestion && (llm.intent === "status_question" || llm.intent === "other")) {
+    out.intent = "report_failure";
+    out.reply = null;
+  }
+  if (out.intent === "step_update" && !out.step_event) out.step_event = rules.step_event;
+  if (out.intent === "step_update" && !out.step_event) out.intent = rules.intent;
+  out.hostname ??= rules.hostname;
+  out.serial ??= rules.serial;
+  if (out.rack == null && out.u == null) {
+    out.rack = rules.rack;
+    out.u = rules.u;
+  }
+  out.repair_id ??= rules.repair_id;
+  if (out.intent === "report_failure") {
+    out.symptom ??= text.trim(); // keep the engineer's own words if the model dropped them
+    out.suspected_part ??= rules.suspected_part;
+  }
+  return out;
+}
+
 export async function extractIntent(
   ai: Ai,
   site: string,
@@ -130,11 +165,7 @@ export async function extractIntent(
     const body = result.response;
     const raw = typeof body === "string" ? JSON.parse(body) : body;
     if (raw && typeof raw === "object") {
-      const intent = asIntent(raw as Record<string, unknown>);
-      // Keep the engineer's own words if the model dropped them.
-      if (intent.intent === "report_failure" && !intent.symptom) intent.symptom = text.trim();
-      if (intent.intent === "report_failure" && !intent.suspected_part) intent.suspected_part = guessPart(text);
-      return intent;
+      return reconcileIntent(asIntent(raw as Record<string, unknown>), fallbackIntent(text), text);
     }
   } catch (err) {
     console.warn("Workers AI intent extraction failed, using fallback parser:", String(err));
