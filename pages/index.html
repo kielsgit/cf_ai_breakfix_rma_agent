@@ -82,13 +82,17 @@
             <option value="model">Model</option>
           </select>
           <div class="legend">
-            <b>Device class</b>
-            <span><i class="k gpu"></i>GPU server</span>
-            <span><i class="k compute"></i>CPU server</span>
-            <span><i class="k storage"></i>Storage</span>
-            <span><i class="k network"></i>Network</span>
-            <span><i class="k management"></i>Management</span>
-            <span><i class="k passive"></i>Passive</span>
+            <b>Device class <span class="hint">(click to highlight)</span></b>
+            <div id="class-filter" class="class-filter" role="group" aria-label="Highlight devices by class">
+              <button type="button" class="kf" data-kind="gpu" aria-pressed="false"><i class="k gpu"></i><span>GPU server</span><span class="cnt"></span></button>
+              <button type="button" class="kf" data-kind="compute" aria-pressed="false"><i class="k compute"></i><span>CPU server</span><span class="cnt"></span></button>
+              <button type="button" class="kf" data-kind="storage" aria-pressed="false"><i class="k storage"></i><span>Storage</span><span class="cnt"></span></button>
+              <button type="button" class="kf" data-kind="network" aria-pressed="false"><i class="k network"></i><span>Network</span><span class="cnt"></span></button>
+              <button type="button" class="kf" data-kind="management" aria-pressed="false"><i class="k management"></i><span>Management</span><span class="cnt"></span></button>
+              <button type="button" class="kf" data-kind="passive" aria-pressed="false"><i class="k passive"></i><span>Passive</span><span class="cnt"></span></button>
+            </div>
+            <span id="class-summary" class="class-summary" hidden></span>
+            <button type="button" id="class-clear" class="linkish" hidden>Show all classes</button>
             <span><i class="k vacant"></i>Empty RU</span>
             <b>Status</b>
             <span><i class="s in_repair"></i>In repair</span>

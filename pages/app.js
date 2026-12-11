@@ -187,6 +187,33 @@ try {
   /* storage unavailable: keep the default */
 }
 
+// Device classes picked in the legend. Empty means no filter: every device shows normally.
+const classFilter = new Set();
+
+/** Counts per class for the legend, and the line that summarizes the current highlight. */
+function renderClassFilter() {
+  const counts = {};
+  for (const a of state.assets) {
+    const c = (counts[a.kind] ||= { total: 0, out: 0 });
+    c.total++;
+    if (a.status === "in_repair" || a.status === "down") c.out++;
+  }
+  document.querySelectorAll("#class-filter .kf").forEach((btn) => {
+    const c = counts[btn.dataset.kind] || { total: 0, out: 0 };
+    btn.setAttribute("aria-pressed", String(classFilter.has(btn.dataset.kind)));
+    btn.querySelector(".cnt").innerHTML = c.out ? `${c.total} · <b>${c.out} out</b>` : String(c.total);
+  });
+  const active = classFilter.size > 0;
+  $("class-clear").hidden = !active;
+  $("class-summary").hidden = !active;
+  if (active) {
+    const picked = state.assets.filter((a) => classFilter.has(a.kind));
+    const out = picked.filter((a) => a.status === "in_repair" || a.status === "down").length;
+    const cabinets = new Set(picked.map((a) => a.rack)).size;
+    $("class-summary").textContent = `${picked.length} highlighted in ${cabinets} cabinet${cabinets === 1 ? "" : "s"}${out ? `, ${out} out of service` : ""}`;
+  }
+}
+
 function renderRacks() {
   const units = (state.dcim && state.dcim.rack_units) || 48;
   const racks = {};
@@ -217,7 +244,8 @@ function renderRacks() {
           const sub = d.height >= 3 ? `<span class="sub">${esc(subText)}</span>` : "";
           const dot = d.status === "in_repair" || d.status === "down" ? '<i class="dot"></i>' : "";
           const host = d.kind === "passive" ? "" : `data-host="${esc(d.hostname || d.name)}"`;
-          return `<button class="dev ${d.kind} st-${d.status} ${d.height === 1 ? "h1" : ""}" style="grid-row:${top} / span ${d.height}" ${host} title="${esc(tip)}">${dot}<span class="lbl">${esc(label)}</span>${sub}</button>`;
+          const focus = classFilter.size === 0 ? "" : classFilter.has(d.kind) ? "hl" : "dim";
+          return `<button class="dev ${d.kind} st-${d.status} ${d.height === 1 ? "h1" : ""} ${focus}" style="grid-row:${top} / span ${d.height}" ${host} title="${esc(tip)}">${dot}<span class="lbl">${esc(label)}</span>${sub}</button>`;
         })
         .join("");
       const cabinet = `${state.site}-R${rack}`;
@@ -226,6 +254,26 @@ function renderRacks() {
     })
     .join("");
 }
+
+$("class-filter").addEventListener("click", (e) => {
+  const btn = e.target.closest(".kf");
+  if (!btn) return;
+  const kind = btn.dataset.kind;
+  if (classFilter.has(kind)) classFilter.delete(kind);
+  else classFilter.add(kind);
+  if (state) {
+    renderRacks();
+    renderClassFilter();
+  }
+});
+
+$("class-clear").addEventListener("click", () => {
+  classFilter.clear();
+  if (state) {
+    renderRacks();
+    renderClassFilter();
+  }
+});
 
 $("rack-label").addEventListener("change", (e) => {
   labelField = LABEL_FIELDS[e.target.value] ? e.target.value : "name";
@@ -391,6 +439,7 @@ function renderAll() {
   renderRepairs();
   renderNotifications();
   renderRacks();
+  renderClassFilter();
   renderSpares();
 }
 

@@ -184,3 +184,22 @@ main { display: grid; grid-template-columns: minmax(320px, 2fr) 3fr; gap: 16px; 
 .urg.urgent { background: #fef3f2; color: #b42318; }
 .chan { font-size: 11px; font-weight: 600; color: #175cd3; }
 .notif.page { border-left: 3px solid var(--bad); }
+
+.class-filter { display: grid; gap: 2px; }
+.kf {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0; width: 100%;
+  background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: 5px;
+  padding: 3px 5px; font: inherit; font-size: 12px; font-weight: 500; text-align: left; cursor: pointer;
+}
+.kf:hover { background: #f2f4f7; color: var(--ink); }
+.kf[aria-pressed="true"] { background: #fff4eb; border-color: #fcd9bd; color: var(--ink); font-weight: 600; }
+.kf .cnt { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 6px; }
+.kf .cnt b { color: #b54708; }
+.class-summary { font-size: 11px; color: var(--ink); background: #f9fafb; border-radius: 5px; padding: 4px 6px; }
+.linkish { background: none; border: 0; padding: 0; color: #175cd3; font: inherit; font-size: 12px; font-weight: 500; text-align: left; cursor: pointer; }
+.linkish:hover { text-decoration: underline; }
+/* Highlighting: selected classes stay vivid with an accent ring; everything else fades back. */
+.dev.dim { opacity: .18; filter: saturate(.3); }
+.dev.hl { box-shadow: 0 0 0 2px var(--accent); z-index: 2; }
+.dev.hl.st-in_repair { box-shadow: 0 0 0 2px var(--accent), inset 0 0 0 1px var(--warn); }
+.dev.hl.st-down { box-shadow: 0 0 0 2px var(--accent), inset 0 0 0 1px var(--bad); }

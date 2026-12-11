@@ -180,3 +180,13 @@ Between the build and the next change, I asked the AI for help deploying, in a s
 > Clicking the SLA Setting button does nothing
 
 **Result:** The AI reproduced it in a headless browser. The panel did open, but at the top of the right-hand column; with that column scrolled down to the rack elevations, it opened about 700 pixels above the visible area. The fix scrolls the panel into view and puts the cursor in the first field when it opens. The browser test now confirms the panel is visible whether the column is at the top or scrolled to the racks.
+
+## 15. Highlighting devices by class
+
+> What are the Device class options designed to do when selected?
+
+**Result:** The AI explained that the list was only a color key and did nothing when clicked, described what a device's class controls (color, which failures page on-call, passive-device rules, cabinet roles), and offered to turn the legend into a filter.
+
+> Update to highlight the nodes in the class when selected.
+
+**Result:** The AI made each class in the legend a toggle: selected classes stay vivid with an accent ring, every other device fades, several classes can be combined, and **Show all classes** clears the selection. Each class shows its device count and how many are out of service, with a summary line such as "13 highlighted in 4 cabinets, 1 out of service." A browser test checked the counts for every class, single and combined selections (13 network devices, then 21 with GPU added), toggling off, clearing, and highlighting while the device label shows Model.
