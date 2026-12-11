@@ -5,6 +5,10 @@ import type { Asset, Repair } from "../src/logic";
 import {
   adhocRange,
   buildReport,
+  exportFileName,
+  isExportSection,
+  reportTable,
+  toDelimited,
   computePeriod,
   numbersIn,
   reportFacts,
@@ -273,5 +277,57 @@ describe("AI summary guard", () => {
   it("falls back when the model errors or returns nothing", async () => {
     expect((await writeReportSummary(fakeAi("", false), facts, fallback)).source).toBe("template");
     expect((await writeReportSummary(fakeAi("x", true), facts, fallback)).source).toBe("template");
+  });
+});
+
+describe("spreadsheet export", () => {
+  const repairs = [
+    repair({ id: "R-0001", part: "gpu", serial: "G1", path: "rma", rma_number: "NV-1", rma_opened_at: NOW - 3 * D, part_received_at: NOW - 3 * D + 40 * H, sla_breached: 1, breached_stages: "awaiting_part", closed_at: NOW - 3 * D + 52 * H }),
+    repair({ id: "R-0002", part: "dimm", serial: "S1" }),
+  ];
+  const r = buildReport({ site: "SEA04", repairs, assets: fleet, now: NOW, range: week });
+
+  it("keeps numbers as numbers, in minutes and percent, with empty cells for missing values", () => {
+    const vendors = reportTable(r, "vendors");
+    expect(vendors[0][0]).toBe("Vendor");
+    const nvidia = vendors.find((row) => row[0] === "NVIDIA")!;
+    expect(nvidia.slice(1, 5)).toEqual([3, 1, 33.3, 1]);
+    expect(typeof nvidia[9]).toBe("number");
+    const dell = vendors.find((row) => row[0] === "Dell")!;
+    expect(dell[8]).toBeNull(); // no RMAs, so no on-time rate
+    expect(toDelimited([["a", null, 2]], "csv")).toBe("a,,2\r\n");
+  });
+
+  it("quotes commas, quotes and line breaks in CSV, and flattens them in TSV", () => {
+    expect(toDelimited([['x, "y"', "two\nlines"]], "csv")).toBe('"x, ""y""","two\nlines"\r\n');
+    expect(toDelimited([["a\tb", "two\nlines"]], "tsv")).toBe("a b\ttwo lines\n");
+  });
+
+  it("stops text from being read as a spreadsheet formula, but leaves numbers alone", () => {
+    const csv = toDelimited([["=SUM(A1)", "+1", "-2", "@x", -0.38, "normal-text"]], "csv");
+    expect(csv).toBe("'=SUM(A1),'+1,'-2,'@x,-0.38,normal-text\r\n");
+    expect(toDelimited([["=1+1"]], "tsv")).toBe("'=1+1\n");
+  });
+
+  it("builds every section, and the whole report with a title above each table", () => {
+    for (const s of ["summary", "parts", "sla", "vendors", "repairs"] as const) expect(reportTable(r, s).length).toBeGreaterThan(1);
+    const all = reportTable(r, "all").map((row) => row[0]);
+    for (const t of ["SEA04 weekly business review", "Key numbers", "Repairs by part", "SLA performance", "Vendor scorecard", "Repairs in this period"]) expect(all).toContain(t);
+    const repairRows = reportTable(r, "repairs");
+    expect(repairRows[1]).toContain("NV-1");
+    expect(repairRows[1][repairRows[1].length - 1]).toBe("Part delivery");
+  });
+
+  it("names files by site, period and section", () => {
+    expect(exportFileName(r, "all", "csv")).toBe("SEA04-weekly-report-2026-12-11.csv");
+    expect(exportFileName(r, "vendors", "tsv")).toBe("SEA04-weekly-report-2026-12-11-vendors.tsv");
+    const adhoc = adhocRange("2026-12-01", "2026-12-03", NOW);
+    if (!adhoc.ok) throw new Error("range");
+    expect(exportFileName(buildReport({ site: "SEA04", repairs, assets: fleet, now: NOW, range: adhoc.range }), "all", "csv")).toBe("SEA04-report-2026-12-01-to-2026-12-03.csv");
+  });
+
+  it("recognises only the known sections", () => {
+    expect(isExportSection("vendors")).toBe(true);
+    expect(isExportSection("../etc")).toBe(false);
   });
 });

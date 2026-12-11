@@ -1,4 +1,5 @@
 // Worker entry point: routes the API and real-time chat to the right site's Durable Object.
+import { exportFileName, isExportSection, reportTable, toDelimited } from "./report";
 import type { SiteAgent } from "./site";
 
 export { SiteAgent } from "./site";
@@ -18,8 +19,8 @@ export default {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
 
-    // /api/sites/:site/(ws|state|chat|sla|dcim|report|reset)
-    const m = url.pathname.match(/^\/api\/sites\/([A-Za-z]{3}\d{2})\/(ws|state|chat|sla|dcim|report|reset)$/);
+    // /api/sites/:site/(ws|state|chat|sla|dcim|report|report.csv|reset)
+    const m = url.pathname.match(/^\/api\/sites\/([A-Za-z]{3}\d{2})\/(ws|state|chat|sla|dcim|report|report\.csv|reset)$/);
     if (!m) {
       if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
       return env.ASSETS.fetch(request); // the Pages UI, for local dev on one origin
@@ -68,6 +69,27 @@ export default {
         const body = (await request.json().catch(() => ({}))) as { from?: unknown; to?: unknown } | null;
         const result = await stub.report(site, { from: body?.from, to: body?.to });
         return json(result, result.ok ? 200 : 400);
+      }
+      case "report.csv": {
+        // The report figures as a spreadsheet file. GET, so Google Sheets can pull it with =IMPORTDATA("<this URL>").
+        // Query: from and to (YYYY-MM-DD, UTC) for an ad-hoc range, otherwise the last 7 days;
+        // section = all | summary | parts | sla | vendors | repairs; format = csv | tsv; download=1 to save as a file.
+        if (request.method !== "GET") return json({ error: "GET required" }, 405);
+        const q = url.searchParams;
+        const section = q.get("section") ?? "all";
+        const format = q.get("format") ?? "csv";
+        if (!isExportSection(section)) return json({ ok: false, error: "section must be all, summary, parts, sla, vendors, or repairs." }, 400);
+        if (format !== "csv" && format !== "tsv") return json({ ok: false, error: "format must be csv or tsv." }, 400);
+        const result = await stub.reportData(site, { from: q.get("from") ?? undefined, to: q.get("to") ?? undefined });
+        if (!result.ok) return json(result, 400);
+        const headers: Record<string, string> = {
+          "Content-Type": format === "csv" ? "text/csv; charset=utf-8" : "text/tab-separated-values; charset=utf-8",
+          "Cache-Control": "no-store",
+          "Access-Control-Expose-Headers": "Content-Disposition",
+          ...CORS,
+        };
+        if (q.get("download") === "1") headers["Content-Disposition"] = `attachment; filename="${exportFileName(result.report, section, format)}"`;
+        return new Response(toDelimited(reportTable(result.report, section), format), { headers });
       }
       case "reset":
         if (request.method !== "POST") return json({ error: "POST required" }, 405);

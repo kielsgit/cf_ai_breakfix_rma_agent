@@ -484,3 +484,111 @@ export function reportMarkdown(r: Report, summary: string): string {
   L.push("", "## How the numbers are calculated", "", ...r.method.map((m) => `- ${m}`), "");
   return L.join("\n");
 }
+
+// ---------- Spreadsheet export (CSV for download, TSV for pasting into Google Sheets) ----------
+
+export const EXPORT_SECTIONS = ["all", "summary", "parts", "sla", "vendors", "repairs"] as const;
+export type ExportSection = (typeof EXPORT_SECTIONS)[number];
+export type Cell = string | number | null;
+
+export function isExportSection(x: unknown): x is ExportSection {
+  return typeof x === "string" && (EXPORT_SECTIONS as readonly string[]).includes(x);
+}
+
+const SECTION_TITLES: Record<Exclude<ExportSection, "all">, string> = {
+  summary: "Key numbers",
+  parts: "Repairs by part",
+  sla: "SLA performance",
+  vendors: "Vendor scorecard",
+  repairs: "Repairs in this period",
+};
+
+const isoTime = (ts: number | null) => (ts == null ? null : new Date(ts).toISOString().replace(/\.\d+Z$/, "Z"));
+
+/** One section as rows: a header row, then data. Numbers stay numbers (minutes, percent) so a spreadsheet can calculate with them. */
+function sectionTable(r: Report, section: Exclude<ExportSection, "all">): Cell[][] {
+  const p = r.period;
+  const q = r.previous;
+  switch (section) {
+    case "summary":
+      return [
+        ["Measure", "This period", "Previous period"],
+        ["Availability (%)", p.availability_pct, q.availability_pct],
+        ["Device-hours out of service", p.downtime_device_hours, q.downtime_device_hours],
+        ["Repairs opened", p.repairs_opened, q.repairs_opened],
+        ["Repairs resolved", p.repairs_resolved, q.repairs_resolved],
+        ["Repairs escalated to vendor engineering", p.repairs_escalated, q.repairs_escalated],
+        ["Repairs still open", p.repairs_still_open, q.repairs_still_open],
+        ["Mean time to repair (min)", p.mttr_min, q.mttr_min],
+        ["Median time to repair (min)", p.median_ttr_min, q.median_ttr_min],
+        ["RMAs opened", p.rmas_opened, q.rmas_opened],
+        ["Part delivery on time (%)", p.rma_on_time_pct, q.rma_on_time_pct],
+        ["Average part delivery (min)", p.avg_part_delivery_min, q.avg_part_delivery_min],
+        ["Repairs with an SLA breach", p.repairs_with_sla_breach, q.repairs_with_sla_breach],
+      ];
+    case "parts":
+      return [
+        ["Part", "Repairs", "Share (%)", "RMA", "Spare", "MTTR (min)"],
+        ...r.by_part.map((x): Cell[] => [x.part.toUpperCase(), x.repairs, x.share_pct, x.rma, x.spare, x.mttr_min]),
+      ];
+    case "sla":
+      return [
+        ["SLA", "Owner", "Repairs reaching it", "Breaches", "Breach rate (%)"],
+        ...r.sla.map((x): Cell[] => [x.label, x.owner, x.in_scope, x.breaches, x.breach_pct]),
+      ];
+    case "vendors":
+      return [
+        ["Vendor", "Fleet devices", "Repairs", "Repairs per 100 devices", "RMAs", "RMAs on time", "RMAs late", "RMAs waiting", "On-time rate (%)", "Avg part delivery (min)", "MTTR (min)", "Escalated", "Repairs with SLA breach", "Rating"],
+        ...r.vendors.map((v): Cell[] => [v.vendor, v.fleet_devices, v.repairs, v.repairs_per_100_devices, v.rmas, v.rmas_on_time, v.rmas_late, v.rmas_waiting, v.on_time_pct, v.avg_part_delivery_min, v.mttr_min, v.escalated, v.repairs_with_sla_breach, v.rating]),
+      ];
+    case "repairs":
+      return [
+        ["Repair", "Device", "Part", "Vendor", "Path", "RMA number", "Status", "Opened (UTC)", "Closed (UTC)", "Time to repair (min)", "SLA breaches"],
+        ...r.repairs.map((x): Cell[] => [x.id, x.hostname, x.part.toUpperCase(), x.vendor, x.path, x.rma_number, x.stage.replace(/_/g, " "), isoTime(x.opened_at), isoTime(x.closed_at), x.time_to_repair_min, x.breached.map((b) => SLA_SHORT[b]).join("; ") || null]),
+      ];
+  }
+}
+
+/** The rows of one section, or of the whole report ("all": a title block, then each section under its own title). */
+export function reportTable(r: Report, section: ExportSection): Cell[][] {
+  if (section !== "all") return sectionTable(r, section);
+  const rows: Cell[][] = [
+    [`${r.site} ${r.range.kind === "weekly" ? "weekly business review" : "ad-hoc report"}`],
+    ["Period", r.range.label],
+    ["Previous period", `${iso(r.previous_range.from)} to ${iso(r.previous_range.to)} (UTC)`],
+    ["Generated (UTC)", isoTime(r.generated_at)],
+  ];
+  for (const key of ["summary", "parts", "sla", "vendors", "repairs"] as const) {
+    rows.push([], [SECTION_TITLES[key]], ...sectionTable(r, key));
+  }
+  if (r.repairs_truncated) rows.push([], [`${r.repairs_truncated} more repairs not listed`]);
+  return rows;
+}
+
+/**
+ * Text that starts with = + - @ (or a tab or return) is read as a formula by Excel and Google Sheets, and
+ * device names come from a DCIM import, so such text gets a leading apostrophe. Numbers are never touched.
+ */
+function safeText(s: string): string {
+  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+}
+
+/** RFC 4180 CSV (comma separated, CRLF line ends), or TSV for pasting into Google Sheets. */
+export function toDelimited(rows: Cell[][], format: "csv" | "tsv"): string {
+  const cellText = (c: Cell): string => {
+    if (c == null) return "";
+    if (typeof c === "number") return String(c);
+    const t = safeText(c);
+    if (format === "tsv") return t.replace(/[\t\r\n]+/g, " ");
+    return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  const sep = format === "csv" ? "," : "\t";
+  return rows.map((row) => row.map(cellText).join(sep)).join(format === "csv" ? "\r\n" : "\n") + (format === "csv" ? "\r\n" : "\n");
+}
+
+/** File name for a download, for example SEA04-weekly-report-2026-12-11.csv. */
+export function exportFileName(r: Report, section: ExportSection, ext: "csv" | "tsv"): string {
+  const when = r.range.kind === "weekly" ? iso(r.range.to) : `${iso(r.range.from)}-to-${iso(r.range.to - 1)}`;
+  const kind = r.range.kind === "weekly" ? "weekly-report" : "report";
+  return `${r.site}-${kind}-${when}${section === "all" ? "" : `-${section}`}.${ext}`;
+}

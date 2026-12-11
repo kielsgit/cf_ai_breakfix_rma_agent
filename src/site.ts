@@ -559,6 +559,25 @@ export class SiteAgent extends DurableObject<Env> {
    * Code computes every number; the LLM writes the summary from those numbers and is checked against them.
    */
   async report(site: string, opts: { from?: unknown; to?: unknown } = {}) {
+    const built = this.buildSiteReport(site, opts);
+    if (!built.ok) return built;
+    const { report } = built;
+    const summary = await writeReportSummary(this.env.AI, reportFacts(report), templateSummary(report));
+    return {
+      ok: true as const,
+      report,
+      summary: summary.text,
+      summary_source: summary.source,
+      markdown: reportMarkdown(report, summary.text),
+    };
+  }
+
+  /** The report numbers alone, with no AI call. Used by the CSV export, which is just the figures. */
+  async reportData(site: string, opts: { from?: unknown; to?: unknown } = {}) {
+    return this.buildSiteReport(site, opts);
+  }
+
+  private buildSiteReport(site: string, opts: { from?: unknown; to?: unknown }) {
     this.ensureSeeded(site);
     const now = Date.now();
     let range;
@@ -569,15 +588,7 @@ export class SiteAgent extends DurableObject<Env> {
     } else {
       range = weeklyRange(now);
     }
-    const report = buildReport({ site: this.meta("site") ?? site.toUpperCase(), repairs: this.repairs(), assets: this.assets(), now, range });
-    const summary = await writeReportSummary(this.env.AI, reportFacts(report), templateSummary(report));
-    return {
-      ok: true as const,
-      report,
-      summary: summary.text,
-      summary_source: summary.source,
-      markdown: reportMarkdown(report, summary.text),
-    };
+    return { ok: true as const, report: buildReport({ site: this.meta("site") ?? site.toUpperCase(), repairs: this.repairs(), assets: this.assets(), now, range }) };
   }
 
   // ---------- SLA settings ----------

@@ -271,3 +271,13 @@ main { display: grid; grid-template-columns: minmax(320px, 2fr) 3fr; gap: 16px; 
   .report-panel[hidden] { display: none !important; }
   body { background: #fff; }
 }
+
+.report-export { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px; padding: 8px 10px; background: #f9fafb; border: 1px solid var(--line); border-radius: 8px; }
+.report-export p.hint { flex-basis: 100%; margin: 0; }
+a.btn { font: inherit; border-radius: 6px; padding: 5px 9px; font-size: 12px; font-weight: 500; text-decoration: none; display: inline-block; background: #fff; color: var(--ink); border: 1px solid var(--line); }
+.export-live { flex-basis: 100%; font-size: 12px; }
+.export-live summary { cursor: pointer; color: var(--muted); }
+.export-live-row { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+.export-live select { font: inherit; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.export-formula { display: block; padding: 6px 8px; background: #fff; border: 1px solid var(--line); border-radius: 6px; word-break: break-all; font-size: 11px; }
+@media print { .report-export { display: none !important; } }

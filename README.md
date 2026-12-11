@@ -162,6 +162,13 @@ Click **Reports** in the header, then **Weekly report**. One click produces the 
 - *Part delivery on time* is the share of RMAs whose part arrived inside the part delivery SLA, over RMAs whose outcome is known (part arrived, or SLA already missed). RMAs still waiting inside the SLA are shown separately. The arrival time is recorded when the engineer reports the part received.
 - *Repairs* are attributed to the vendor of the failed device. Cancelled repairs are left out.
 
+**Export to CSV and Google Sheets:** every report has an **Export** row.
+- **Download CSV** saves the whole report as one file (a title block, then each table under its own heading). Numbers are real numbers, in minutes and percent, so a spreadsheet can calculate with them.
+- **Copy for Google Sheets** copies the whole report as tab-separated text. Click **Open a new Google Sheet**, click cell A1, and paste: every table lands in its own cells.
+- **Keep a Google Sheet up to date** gives an `=IMPORTDATA("...")` formula for one table (the vendor scorecard, key numbers, parts, SLAs, repairs) or the whole report. Paste it into a cell and Google pulls the figures from the Worker, refreshing about once an hour; the weekly version always shows the last 7 days. Google fetches the link from its own servers, so this works against the deployed Worker, not `localhost`.
+- Exports hold the figures only, not the written summary, and make no AI call. Text that starts with `=`, `+`, `-`, or `@` (device names come from a DCIM import) gets a leading apostrophe so a spreadsheet never reads it as a formula.
+- Direct creation of a Google Sheet in your Drive needs Google sign-in (OAuth), which this demo avoids so reviewers need no accounts. It is listed under next steps.
+
 The report is also available over HTTP (see the API table). Reports are computed from the repair records the site already keeps, so there is nothing extra to maintain.
 
 ## Try it
@@ -211,6 +218,7 @@ SLA targets start at 5 minutes for part delivery and 10 minutes each for replace
 | POST | `/api/sites/:site/dcim` | `{"source":"...","items":[...]}` or a bare list of dcTrack-style items. Validates, then replaces the site's device records. |
 | POST | `/api/sites/:site/sla` | `{"awaiting_part":240,"awaiting_replacement":120,"awaiting_validation":60}` in minutes (1 to 10080). Same as the SLA settings panel. |
 | POST | `/api/sites/:site/report` | With no body: the weekly report (last 7 days). With `{"from":"2026-12-01","to":"2026-12-10"}` (UTC dates, up to 366 days): an ad-hoc report. Returns `report` (all numbers), `summary`, `summary_source` (`llm` or `template`), and `markdown`. |
+| GET | `/api/sites/:site/report.csv` | The report figures as a spreadsheet file, with no AI call. Query: `from` and `to` (UTC dates; omit both for the last 7 days), `section` (`all`, `summary`, `parts`, `sla`, `vendors`, `repairs`), `format` (`csv` or `tsv`), `download=1` to send it as a file. Use it from Google Sheets with `=IMPORTDATA("https://<your-worker>/api/sites/SEA04/report.csv?section=vendors")`. |
 | POST | `/api/sites/:site/reset` | Restores the mock site and cancels open repair workflows. |
 
 Workflow events: `part_received`, `part_replaced`, `validation_result` (`{"passed": true|false}`). WebSocket clients can also send `{"type":"set_sla","targets":{...}}`.
@@ -218,7 +226,7 @@ Workflow events: `part_received`, `part_replaced`, `validation_result` (`{"passe
 ## Tests
 
 ```bash
-npm test          # Vitest: DCIM import validation, asset matching, intent checks, metrics, SLA math, notification routing, report calculations and the summary number check
+npm test          # Vitest: DCIM import validation, asset matching, intent checks, metrics, SLA math, notification routing, report calculations, the summary number check, and CSV and TSV export
 npm run typecheck
 ```
 
@@ -246,6 +254,7 @@ PROMPTS.md       AI-assisted development prompt history
 - The chat, SLA settings, and Reset demo are open to anyone with the link, so reviewers can try everything; only the DCIM import is protected (by `ADMIN_TOKEN`). A production version would sit behind Cloudflare Access with per-site roles.
 - Vendor RMAs are simulated. Next step: open RMAs through vendor APIs and pull tracking for the part.
 - SLA targets are per site and per stage, so the vendor scorecard rates every vendor against the same part delivery target. Next step: per-vendor contract SLAs (for example 4-hour onsite versus next business day), stored with each repair so the scorecard stays correct when contracts change.
+- Google Sheets export is by paste or `IMPORTDATA` link. Next step: Google sign-in (OAuth) so the agent creates and updates a Sheet in the user's own Drive, with the sheet link posted to Slack.
 - Reports run on demand. Next step: a Cron Trigger that generates the weekly report every Monday and posts it to Slack or email with the Markdown attached.
 - Availability in reports comes from repair records. Device status changes outside the repair workflow (for example a DCIM edit) are not counted.
 - DCIM data comes from a mock export or the import endpoint. Next step: a scheduled sync from the dcTrack REST API (or NetBox), with repair status written back.

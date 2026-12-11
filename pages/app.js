@@ -497,7 +497,7 @@ $("sla-panel").addEventListener("submit", (e) => {
 
 // ---------- Reports ----------
 
-let lastReport = null; // { markdown } of the report on screen, for the Copy button
+let lastReport = null; // { markdown, query } of the report on screen, for Copy and the exports
 
 const RATING_LABEL = { good: "Good", watch: "Watch", poor: "Poor", "n/a": "No data" };
 const dur = (m) => (m == null ? "n/a" : m < 1 ? "under 1 min" : fmtMinutes(m));
@@ -536,7 +536,7 @@ async function runReport(body) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) throw new Error(data.error || `The report failed (HTTP ${res.status}).`);
-    renderReport(data);
+    renderReport(data, body);
     setReportStatus("");
   } catch (err) {
     setReportStatus(String(err.message || err), true);
@@ -549,8 +549,8 @@ function deltaNote(prev) {
   return `previous: ${prev}`;
 }
 
-function renderReport({ report: r, summary, summary_source, markdown }) {
-  lastReport = { markdown };
+function renderReport({ report: r, summary, summary_source, markdown }, query = {}) {
+  lastReport = { markdown, query };
   const p = r.period;
   const q = r.previous;
   const tiles = [
@@ -614,6 +614,30 @@ function renderReport({ report: r, summary, summary_source, markdown }) {
     </div>
     <p class="report-summary">${esc(summary)}</p>
     <p class="hint report-source">${esc(source)}</p>
+    <div class="report-export">
+      <b>Export</b>
+      <button type="button" id="export-csv" class="secondary small">Download CSV</button>
+      <button type="button" id="export-sheets" class="secondary small">Copy for Google Sheets</button>
+      <a class="btn secondary small" href="https://sheets.new" target="_blank" rel="noopener">Open a new Google Sheet</a>
+      <span id="export-status" class="hint" role="status"></span>
+      <details class="export-live">
+        <summary>Keep a Google Sheet up to date</summary>
+        <p class="hint">Paste this formula into a cell of a Google Sheet. Google refreshes it about once an hour, and the weekly report always shows the last 7 days. Anyone who can open the link can read these figures, so use it only with data you are fine sharing.</p>
+        <div class="export-live-row">
+          <select id="export-section" aria-label="Section to import">
+            <option value="vendors">Vendor scorecard</option>
+            <option value="summary">Key numbers</option>
+            <option value="parts">Repairs by part</option>
+            <option value="sla">SLA performance</option>
+            <option value="repairs">Repairs in this period</option>
+            <option value="all">Whole report</option>
+          </select>
+          <button type="button" id="export-formula" class="secondary small">Copy formula</button>
+        </div>
+        <code id="export-formula-text" class="export-formula"></code>
+      </details>
+      <p class="hint">Exports contain the figures only, not the written summary.</p>
+    </div>
     <div class="metrics report-tiles">${tiles
       .map(([label, value, note, bad]) => `<div class="metric ${bad ? "bad" : ""}"><div class="label">${label}</div><div class="value">${esc(value)}</div><div class="note">${esc(note)}</div></div>`)
       .join("")}</div>
@@ -629,6 +653,68 @@ function renderReport({ report: r, summary, summary_source, markdown }) {
     <details class="rules"><summary>How the numbers are calculated</summary><ul>${r.method.map((m) => `<li>${esc(m)}</li>`).join("")}</ul></details>`;
 }
 
+// Spreadsheet export: the same figures as the report, from GET /report.csv.
+function exportUrl({ section = "all", format = "csv", download = false } = {}) {
+  const q = new URLSearchParams();
+  const query = lastReport?.query || {};
+  if (query.from && query.to) {
+    q.set("from", query.from);
+    q.set("to", query.to);
+  }
+  q.set("section", section);
+  q.set("format", format);
+  if (download) q.set("download", "1");
+  return `${API || location.origin}/api/sites/${SITE}/report.csv?${q}`;
+}
+
+function setExportStatus(text, isError = false) {
+  const el = $("export-status");
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = isError ? "var(--bad)" : "";
+  if (text) setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, 4000);
+}
+
+async function downloadCsv() {
+  try {
+    const res = await fetch(exportUrl({ download: true }));
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "")?.[1] || `${SITE}-report.csv`;
+    const url = URL.createObjectURL(await res.blob());
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setExportStatus(`Downloaded ${name}.`);
+  } catch (err) {
+    setExportStatus(`The download failed (${err.message || err}).`, true);
+  }
+}
+
+async function copyForSheets() {
+  try {
+    const url = exportUrl({ format: "tsv" });
+    // Hand the clipboard a promise so the copy still counts as a click in Safari, which blocks writes after an await.
+    if (window.ClipboardItem) {
+      const blob = fetch(url).then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`)))).then((b) => new Blob([b], { type: "text/plain" }));
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+    } else {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await navigator.clipboard.writeText(await res.text());
+    }
+    setExportStatus("Copied. In a Google Sheet, click cell A1 and paste.");
+  } catch (err) {
+    setExportStatus(`Copy failed (${err.message || err}). Use Download CSV instead.`, true);
+  }
+}
+
+function updateFormula() {
+  const el = $("export-formula-text");
+  if (el) el.textContent = `=IMPORTDATA("${exportUrl({ section: $("export-section").value })}")`;
+}
+
 $("report-toggle").addEventListener("click", () => openReportPanel($("report-panel").hidden));
 $("report-weekly").addEventListener("click", () => runReport({}));
 $("report-adhoc").addEventListener("submit", (e) => {
@@ -638,8 +724,26 @@ $("report-adhoc").addEventListener("submit", (e) => {
   if (from > to) return setReportStatus("The end date is before the start date.", true);
   runReport({ from, to });
 });
+$("report-out").addEventListener("change", (e) => {
+  if (e.target.id === "export-section") updateFormula();
+});
+$("report-out").addEventListener("toggle", (e) => {
+  if (e.target.classList?.contains("export-live") && e.target.open) updateFormula();
+}, true);
 $("report-out").addEventListener("click", async (e) => {
   if (e.target.closest("#report-print")) return window.print();
+  if (e.target.closest("#export-csv")) return downloadCsv();
+  if (e.target.closest("#export-sheets")) return copyForSheets();
+  if (e.target.closest("#export-formula")) {
+    updateFormula();
+    try {
+      await navigator.clipboard.writeText($("export-formula-text").textContent);
+      setExportStatus("Formula copied. Paste it into a cell of a Google Sheet.");
+    } catch {
+      setExportStatus("Copy failed. Select the formula and copy it by hand.", true);
+    }
+    return;
+  }
   const copy = e.target.closest("#report-copy");
   if (!copy || !lastReport) return;
   try {
