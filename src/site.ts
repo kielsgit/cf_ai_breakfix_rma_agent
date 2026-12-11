@@ -3,7 +3,7 @@
 // audit trail, and chat history. It also hosts the real-time chat over WebSockets and starts and
 // signals the repair Workflows.
 import { DurableObject } from "cloudflare:workers";
-import { SEED_HISTORY, SEED_SPARES, mockDcimExport, seedAssets } from "./data";
+import { DEMO_LAYOUT_VERSION, SEED_HISTORY, SEED_SPARES, seedAssets } from "./data";
 import { RACK_UNITS, importDcim } from "./dcim";
 import { answerFromFacts, extractIntent, type ChatTurn, type Intent } from "./llm";
 import { ROUTING_RULES, isCriticalAsset, route, warningTime, type Channel, type NotifyEvent, type Urgency } from "./notify";
@@ -11,6 +11,7 @@ import {
   OPEN_STAGES,
   SLA_SHORT,
   SLA_STAGES,
+  activeAssets,
   availabilityPct,
   breachedStages,
   defaultSlaTargets,
@@ -20,6 +21,7 @@ import {
   formatMinutes,
   guessPart,
   inWarranty,
+  KIND_LABELS,
   parseAssetRef,
   mttrMinutes,
   pickRepairForEvent,
@@ -70,7 +72,7 @@ interface RepairEvent {
   message: string;
 }
 
-const VENDOR_RMA_PREFIX: Record<string, string> = { Dell: "DL", Supermicro: "SM" };
+const VENDOR_RMA_PREFIX: Record<string, string> = { Dell: "DL", Supermicro: "SM", NVIDIA: "NV", Arista: "AR", Lantronix: "LX", Raritan: "RX" };
 
 const HELP =
   "Report a failure with the hostname (for example sea04-r12-u18) or rack and U, plus the symptom. " +
@@ -115,7 +117,7 @@ export class SiteAgent extends DurableObject<Env> {
         /* column already exists */
       }
     }
-    for (const col of [`name TEXT`, `ip TEXT`]) {
+    for (const col of [`name TEXT`, `ip TEXT`, `kind TEXT`]) {
       try {
         this.sql.exec(`ALTER TABLE assets ADD COLUMN ${col}`);
       } catch {
@@ -154,7 +156,7 @@ export class SiteAgent extends DurableObject<Env> {
   private ensureSeeded(site: string) {
     this.ensureSla();
     if (this.meta("site")) {
-      this.backfillDcimFields(site);
+      this.upgradeDemoLayout(site);
       return;
     }
     const now = Date.now();
@@ -163,7 +165,8 @@ export class SiteAgent extends DurableObject<Env> {
     for (const [part, qty] of Object.entries(SEED_SPARES)) this.sql.exec(`INSERT INTO spares VALUES (?, ?)`, part, qty);
     let n = 0;
     for (const h of SEED_HISTORY) {
-      const a = assets[h.hostOffset];
+      const a = assets.find((x) => x.hostname === h.host(site.toLowerCase()));
+      if (!a) continue;
       const id = `R-${String(++n).padStart(4, "0")}`;
       const opened = now - h.daysAgo * 86_400_000;
       const closed = opened + h.hours * 3_600_000;
@@ -180,27 +183,40 @@ export class SiteAgent extends DurableObject<Env> {
     this.setMeta("repair_seq", String(n));
     this.setMeta("dcim_source", "Mock dcTrack export");
     this.setMeta("dcim_synced_at", String(now));
+    this.setMeta("dcim_layout", DEMO_LAYOUT_VERSION);
   }
 
-  /** Sites created before Name and IP were tracked get them from the same mock DCIM export, matched by serial. */
-  private backfillDcimFields(site: string) {
-    const missing = (this.sql.exec(`SELECT COUNT(*) AS n FROM assets WHERE name IS NULL`).toArray()[0] as { n: number }).n;
-    if (!missing) return;
-    for (const a of importDcim(mockDcimExport(site), site).assets) {
-      this.sql.exec(`UPDATE assets SET name = ?, ip = ? WHERE serial = ? AND name IS NULL`, a.name, a.ip, a.serial);
-    }
-    if (!this.meta("dcim_source")) this.setMeta("dcim_source", "Mock dcTrack export");
+  /**
+   * Demo sites created with an older mock layout get the current one, as long as their records still
+   * come from the mock export (never overwrite an import) and no repair is open. Repair history stays.
+   */
+  private upgradeDemoLayout(site: string) {
+    if (this.meta("dcim_layout") === DEMO_LAYOUT_VERSION) return;
+    if ((this.meta("dcim_source") ?? "Mock dcTrack export") !== "Mock dcTrack export") return;
+    if (this.openRepairs().length) return; // Reset demo (or closing the repairs) picks it up later
+    this.sql.exec(`DELETE FROM assets`);
+    for (const a of seedAssets(site)) this.insertAsset(a);
+    this.setMeta("dcim_source", "Mock dcTrack export");
+    this.setMeta("dcim_synced_at", String(Date.now()));
+    this.setMeta("dcim_layout", DEMO_LAYOUT_VERSION);
   }
 
   private insertAsset(a: Asset) {
     this.sql.exec(
-      `INSERT INTO assets (serial, hostname, rack, u, height, model, vendor, status, warranty_end, name, ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      a.serial, a.hostname, a.rack, a.u, a.height, a.model, a.vendor, a.status, a.warranty_end, a.name, a.ip,
+      `INSERT INTO assets (serial, hostname, rack, u, height, model, vendor, status, warranty_end, name, ip, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      a.serial, a.hostname || null, a.rack, a.u, a.height, a.model, a.vendor, a.status, a.warranty_end, a.name, a.ip, a.kind,
     );
   }
 
   private assets(): Asset[] {
-    return this.sql.exec(`SELECT * FROM assets ORDER BY rack, u`).toArray() as unknown as Asset[];
+    const rows = this.sql.exec(`SELECT * FROM assets ORDER BY rack, u`).toArray() as unknown as (Asset & { hostname: string | null; kind: Asset["kind"] | null; name: string | null })[];
+    // Records from before Class, Name, and IP were tracked get safe defaults until the next import or reset.
+    return rows.map((a) => ({
+      ...a,
+      hostname: a.hostname ?? "",
+      name: a.name ?? (a.hostname ?? a.serial).toUpperCase(),
+      kind: a.kind ?? (/H100|A100|GPU/i.test(a.model) ? "gpu" : "compute"),
+    }));
   }
 
   private repairs(): Repair[] {
@@ -261,8 +277,8 @@ export class SiteAgent extends DurableObject<Env> {
       sla_targets: this.slaTargets(),
       metrics: {
         availability_pct: availabilityPct(assets),
-        assets_total: assets.length,
-        assets_out: assets.filter((a) => a.status === "in_repair" || a.status === "down").length,
+        assets_total: activeAssets(assets).length,
+        assets_out: activeAssets(assets).filter((a) => a.status === "in_repair" || a.status === "down").length,
         open_repairs: open.length,
         mttr_30d: formatMinutes(mttrMinutes(repairs, now)),
         sla_breaches_open: open.filter((r) => stageSla(r, now)?.breached || breachedStages(r).length > 0).length,
@@ -287,7 +303,7 @@ export class SiteAgent extends DurableObject<Env> {
   private facts(site: string): string {
     const s = this.getState(site);
     const lines = [
-      `Site ${s.site}: availability ${s.metrics.availability_pct}% (${s.metrics.assets_out} of ${s.metrics.assets_total} servers out of service).`,
+      `Site ${s.site}: availability ${s.metrics.availability_pct}% (${s.metrics.assets_out} of ${s.metrics.assets_total} devices out of service).`,
       `Open repairs: ${s.metrics.open_repairs}. Open repairs with an SLA breach: ${s.metrics.sla_breaches_open}. MTTR over 30 days: ${s.metrics.mttr_30d}.`,
       `Spares on site: ${Object.entries(s.spares).map(([p, q]) => `${p} ${q}`).join(", ")}.`,
       `SLA targets: ${SLA_STAGES.map((st) => `${SLA_SHORT[st].toLowerCase()} ${formatMinutes(s.sla_targets[st])}`).join(", ")}.`,
@@ -415,7 +431,8 @@ export class SiteAgent extends DurableObject<Env> {
       hostname: r.hostname,
       part: r.part,
       vendor: asset?.vendor ?? "Vendor",
-      critical: isCriticalAsset(asset?.model ?? ""),
+      critical: isCriticalAsset(asset?.kind ?? "compute"),
+      kindLabel: KIND_LABELS[asset?.kind ?? "compute"],
       rma: r.rma_number,
       stage: extra.stage,
       minutesLeft: extra.minutesLeft,
@@ -578,6 +595,9 @@ export class SiteAgent extends DurableObject<Env> {
         intent.hostname ?? intent.serial ?? fromText.name ?? fromText.ip ?? (intent.rack != null && intent.u != null ? `rack ${intent.rack} U${intent.u}` : null);
       if (named) return `I can't find ${named} in the DCIM records for ${site.toUpperCase()}. Check the hostname, serial, or rack and U.`;
       return intent.reply ?? `Which server? Give me the hostname (for example ${site.toLowerCase()}-r12-u18) or the rack and U position.`;
+    }
+    if (asset.kind === "passive") {
+      return `${asset.name} is a passive device (${asset.vendor} ${asset.model}) in ${site.toUpperCase()}-R${asset.rack} U${asset.u}, with no parts to replace. Report the switch or server on the other end of the link instead.`;
     }
     const existing = this.openRepairs().find((r) => r.serial === asset.serial);
     if (existing) return `${existing.id} is already open on ${asset.hostname} (stage: ${existing.stage.replace(/_/g, " ")}).`;

@@ -6,10 +6,24 @@ export type PartType = (typeof PART_TYPES)[number];
 
 export type AssetStatus = "in_service" | "degraded" | "in_repair" | "down";
 
+/** Device classes, from the DCIM "Class" field. Passive items (patch panels) can't fail or be repaired. */
+export const DEVICE_KINDS = ["gpu", "compute", "storage", "network", "management", "passive"] as const;
+export type DeviceKind = (typeof DEVICE_KINDS)[number];
+
+export const KIND_LABELS: Record<DeviceKind, string> = {
+  gpu: "GPU server",
+  compute: "CPU server",
+  storage: "Storage server",
+  network: "Network switch",
+  management: "Management device",
+  passive: "Passive device",
+};
+
 /** A device record, mapped from the DCIM export (see src/dcim.ts). */
 export interface Asset {
   serial: string;
-  hostname: string;
+  hostname: string; // empty for passive devices, which have none
+  kind: DeviceKind;
   name: string; // the DCIM "Name" field
   ip: string | null; // management IP address
   rack: number;
@@ -154,11 +168,11 @@ export function findAsset(assets: Asset[], ref: AssetRef): Asset | null {
 /** Pulls an asset reference out of free text, used when the LLM is unavailable. */
 export function parseAssetRef(text: string): AssetRef {
   const ref: AssetRef = {};
-  const host = text.match(/\b([a-z]{3}\d{2}-r\d{1,3}-u\d{1,2})\b/i);
+  const host = text.match(/\b([a-z]{3}\d{2}-r\d{1,3}-(?:u\d{1,2}|[a-z]+\d{1,2}))\b/i);
   if (host) ref.hostname = host[1].toLowerCase();
   const serial = text.match(/\b(SN-[A-Z0-9]{6,})\b/i);
   if (serial) ref.serial = serial[1].toUpperCase();
-  const name = text.match(/\b([A-Z]{3}-[A-Z]{3}\d{2}-\d{3})\b/i);
+  const name = text.match(/\b([A-Z]{3}\d{2}-R\d{1,3}-[A-Z]+\d{1,2})\b/i);
   if (name) ref.name = name[1].toUpperCase();
   const ip = text.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
   if (ip) ref.ip = ip[1];
@@ -196,10 +210,17 @@ export function pickRepairForEvent(repairs: Repair[], event: StepEvent, repairId
 // ---------- Metrics ----------
 
 /** Percent of assets able to serve traffic. Degraded still serves; in repair or down does not. */
+/** Devices that carry traffic or workloads: everything except passive items like patch panels. */
+export function activeAssets(assets: Asset[]): Asset[] {
+  return assets.filter((a) => a.kind !== "passive");
+}
+
+/** Percent of active devices able to serve. Degraded still serves; in repair or down does not. */
 export function availabilityPct(assets: Asset[]): number {
-  if (assets.length === 0) return 100;
-  const up = assets.filter((a) => a.status === "in_service" || a.status === "degraded").length;
-  return Math.round((up / assets.length) * 10000) / 100;
+  const active = activeAssets(assets);
+  if (active.length === 0) return 100;
+  const up = active.filter((a) => a.status === "in_service" || a.status === "degraded").length;
+  return Math.round((up / active.length) * 10000) / 100;
 }
 
 /** Mean time to repair, in minutes, over resolved repairs closed inside the window. */

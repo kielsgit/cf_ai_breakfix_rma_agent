@@ -104,7 +104,7 @@ function renderMessages() {
 function renderMetrics() {
   const m = state.metrics;
   const tiles = [
-    ["Availability", `${m.availability_pct}%`, `${m.assets_out} of ${m.assets_total} servers out`, m.assets_out > 0],
+    ["Availability", `${m.availability_pct}%`, `${m.assets_out} of ${m.assets_total} devices out`, m.assets_out > 0],
     ["Open repairs", m.open_repairs, "in the workflow", false],
     ["MTTR (30 days)", m.mttr_30d, "resolved repairs", false],
     ["SLA breaches", m.sla_breaches_open, "on open repairs", m.sla_breaches_open > 0],
@@ -165,7 +165,20 @@ function renderRepairs() {
 
 // ---------- Rack elevations (drawn from the DCIM records) ----------
 
-const LABEL_FIELDS = { name: "Name", serial: "Serial Number", ip: "IP Address", hostname: "Hostname" };
+const LABEL_FIELDS = { name: "Name", serial: "Serial Number", ip: "IP Address", hostname: "Hostname", make: "Make", model: "Model" };
+const KIND_LABELS = { gpu: "GPU server", compute: "CPU server", storage: "Storage server", network: "Network switch", management: "Management", passive: "Passive" };
+
+/** The DCIM field shown on each device. Make is stored as the vendor. */
+const labelValue = (d, field) => (field === "make" ? d.vendor : d[field]) || "";
+
+/** What a cabinet is for, from the devices in it. */
+function cabinetRole(devices) {
+  const has = (k) => devices.some((d) => d.kind === k);
+  if (has("gpu")) return "GPU compute";
+  if (has("storage")) return "Storage and management";
+  if (has("compute")) return "CPU compute";
+  return "Network and management";
+}
 let labelField = "name";
 try {
   const saved = localStorage.getItem("rackLabel");
@@ -195,16 +208,20 @@ function renderRacks() {
       const devs = devices
         .map((d) => {
           const top = units - (d.u + d.height - 1) + 1;
-          const label = d[labelField] || "(not in DCIM)";
+          const label = labelValue(d, labelField) || "—"; // e.g. a patch panel has no hostname or IP
           const span = d.height > 1 ? `U${d.u}-U${d.u + d.height - 1}` : `U${d.u}`;
-          const tip = [d.name, `${d.vendor} ${d.model}`, d.serial, d.ip, d.hostname, `${span} (${d.height} RU)`, d.warranty_end && `warranty to ${d.warranty_end}`, d.status.replace("_", " ")]
+          const tip = [d.name, KIND_LABELS[d.kind], `${d.vendor} ${d.model}`, d.serial, d.ip, d.hostname, `${span} (${d.height} RU)`, d.warranty_end && `warranty to ${d.warranty_end}`, d.kind === "passive" ? "" : d.status.replace("_", " ")]
             .filter(Boolean).join(" · ");
-          const sub = d.height >= 3 ? `<span class="sub">${esc(d.model)}</span>` : "";
-          return `<button class="dev ${d.status}" style="grid-row:${top} / span ${d.height}" data-host="${esc(d.hostname)}" title="${esc(tip)}"><span class="lbl">${esc(label)}</span>${sub}</button>`;
+          // Tall devices have room for a second line; show the model unless it's already the label.
+          const subText = labelField === "model" ? `${d.vendor} · ${d.height} RU` : `${d.model} · ${d.height} RU`;
+          const sub = d.height >= 3 ? `<span class="sub">${esc(subText)}</span>` : "";
+          const dot = d.status === "in_repair" || d.status === "down" ? '<i class="dot"></i>' : "";
+          const host = d.kind === "passive" ? "" : `data-host="${esc(d.hostname || d.name)}"`;
+          return `<button class="dev ${d.kind} st-${d.status} ${d.height === 1 ? "h1" : ""}" style="grid-row:${top} / span ${d.height}" ${host} title="${esc(tip)}">${dot}<span class="lbl">${esc(label)}</span>${sub}</button>`;
         })
         .join("");
       const cabinet = `${state.site}-R${rack}`;
-      return `<div class="rack"><div class="rack-title">${esc(cabinet)}<span>${units} RU</span></div>
+      return `<div class="rack"><div class="rack-title">${esc(cabinet)}<span>${units} RU</span></div><div class="rack-role">${cabinetRole(devices)}</div>
         <div class="elev"><div class="slots"></div>${ruLabels}${devs}</div></div>`;
     })
     .join("");

@@ -89,6 +89,7 @@ main { display: grid; grid-template-columns: minmax(320px, 2fr) 3fr; gap: 16px; 
 .rack { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 8px 6px; }
 .rack-title { font-size: 12px; font-weight: 600; margin-bottom: 6px; display: flex; justify-content: space-between; }
 .rack-title span { color: var(--muted); font-weight: 500; }
+.rack-role { font-size: 11px; color: var(--muted); margin: -4px 0 6px; }
 .elev { display: grid; grid-template-columns: 18px 1fr; grid-template-rows: repeat(48, 14px); column-gap: 4px; }
 .ru { grid-column: 1; font-size: 9px; line-height: 14px; color: #98a2b3; text-align: right; font-variant-numeric: tabular-nums; }
 .ru.used { color: var(--ink); font-weight: 600; }
@@ -97,23 +98,39 @@ main { display: grid; grid-template-columns: minmax(320px, 2fr) 3fr; gap: 16px; 
   background: repeating-linear-gradient(to bottom, #fcfcfd 0, #fcfcfd 13px, #eaecf0 13px, #eaecf0 14px);
 }
 .dev {
-  grid-column: 2; z-index: 1; margin: 1px 2px; padding: 0 5px; min-width: 0;
+  grid-column: 2; z-index: 1; margin: 1px 2px; padding: 0 5px; min-width: 0; position: relative;
   display: flex; flex-direction: column; justify-content: center; overflow: hidden;
   border-radius: 3px; font: inherit; font-size: 10.5px; line-height: 1.2; text-align: left; cursor: pointer;
-  background: #ecfdf3; color: #054f31; border: 1px solid #abefc6; font-weight: 600;
+  font-weight: 600; border: 1px solid; border-left-width: 4px;
 }
 .dev .lbl, .dev .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dev .sub { font-weight: 400; font-size: 9.5px; opacity: .8; }
+.dev.h1 { font-size: 9.5px; letter-spacing: -0.1px; padding: 0 3px; }
 .dev:hover { outline: 2px solid var(--accent); outline-offset: -1px; }
-.dev.in_repair { background: #fffaeb; color: #93370d; border-color: #fedf89; }
-.dev.down { background: #fef3f2; color: #912018; border-color: #fecdca; }
+/* Fill shows the device class; a thick left edge and tint show status. */
+.dev.gpu { background: #eef4ff; color: #2d3282; border-color: #c7d7fe; }
+.dev.compute { background: #f0f9ff; color: #065986; border-color: #b9e6fe; }
+.dev.storage { background: #f4f3ff; color: #4a1fb8; border-color: #d9d6fe; }
+.dev.network { background: #f0fdf9; color: #125d56; border-color: #99f6e0; }
+.dev.management { background: #f8f9fc; color: #363f72; border-color: #d5d9eb; }
+.dev.passive { background: repeating-linear-gradient(135deg, #f9fafb 0 4px, #f2f4f7 4px 8px); color: #667085; border-color: #e4e7ec; font-weight: 500; cursor: default; }
+.dev.st-in_repair { border-left-color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); background-color: #fffaeb; }
+.dev.st-down { border-left-color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); background: #fef3f2; color: #912018; }
+.dev .dot { position: absolute; top: 3px; right: 4px; width: 7px; height: 7px; border-radius: 50%; }
+.dev.st-in_repair .dot { background: var(--warn); } .dev.st-down .dot { background: var(--bad); }
 .rack-controls { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: grid; gap: 8px; position: sticky; top: 0; }
 .rack-controls label { font-size: 12px; font-weight: 600; }
 .rack-controls select { font: inherit; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; width: 100%; }
 .rack-controls .hint { margin: 0; }
-.legend { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
-.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
-.st.vacant { background: #fcfcfd; border: 1px solid #d0d5dd; box-sizing: border-box; }
+.legend { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+.legend b { color: var(--ink); font-size: 11px; margin-top: 4px; }
+.legend i { display: inline-block; width: 12px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; border: 1px solid; box-sizing: border-box; }
+.k.gpu { background: #eef4ff; border-color: #a4bcfd; } .k.compute { background: #f0f9ff; border-color: #7cd4fd; }
+.k.storage { background: #f4f3ff; border-color: #bdb4fe; } .k.network { background: #f0fdf9; border-color: #5fe9d0; }
+.k.management { background: #f8f9fc; border-color: #b3b8db; } .k.passive { background: repeating-linear-gradient(135deg, #f9fafb 0 2px, #e4e7ec 2px 4px); border-color: #d0d5dd; }
+.k.vacant { background: #fcfcfd; border-color: #d0d5dd; }
+.s.in_repair { background: #fffaeb; border-color: var(--warn); border-left-width: 4px; }
+.s.down { background: #fef3f2; border-color: var(--bad); border-left-width: 4px; }
 .st.in_service { background: var(--ok); } .st.in_repair { background: var(--warn); } .st.down { background: var(--bad); }
 
 .spares { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }

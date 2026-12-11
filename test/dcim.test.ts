@@ -10,15 +10,18 @@ const item = (over: Partial<DcimItem> = {}): DcimItem => ({
 });
 
 describe("importDcim", () => {
-  it("maps the mock dcTrack export: 35 devices in 4 cabinets, all inside 48 RU", () => {
+  it("maps the mock dcTrack export: 50 devices in 4 cabinets, all inside 48 RU", () => {
     const { assets, errors } = importDcim(mockDcimExport("SEA04"), "SEA04");
     expect(errors).toEqual([]);
-    expect(assets).toHaveLength(35);
+    expect(assets).toHaveLength(50);
     expect(new Set(assets.map((a) => a.rack))).toEqual(new Set([10, 11, 12, 13]));
     expect(assets.every((a) => a.u >= 1 && a.u + a.height - 1 <= RACK_UNITS)).toBe(true);
     expect(assets.find((a) => a.hostname === "sea04-r12-u18")).toMatchObject({
-      name: "CMP-SEA04-029", serial: "SN-SEA040029", ip: "10.40.12.18", vendor: "Dell", rack: 12, u: 18, height: 2,
+      name: "SEA04-R12-CMP09", kind: "compute", ip: "10.40.12.18", vendor: "Dell", model: "PowerEdge R760", rack: 12, u: 18, height: 2,
     });
+    expect(assets.find((a) => a.hostname === "sea04-r10-u10")).toMatchObject({ kind: "gpu", vendor: "NVIDIA", height: 8 });
+    expect(assets.find((a) => a.name === "SEA04-R13-IBSPINE01")).toMatchObject({ kind: "network", u: 45, hostname: "sea04-r13-ibspine01" });
+    expect(assets.find((a) => a.name === "SEA04-R10-FPP01")).toMatchObject({ kind: "passive", hostname: "", ip: null, u: 48 });
   });
 
   it("accepts numbers sent as strings, as spreadsheets often export them", () => {
@@ -58,6 +61,12 @@ describe("importDcim", () => {
     expect(errors.join(" ")).toMatch(/should end in R<number>/);
   });
 
+  it("lets passive items skip Hostname but requires it for everything else, and checks Class", () => {
+    expect(importDcim([item({ "Class": "Passive", "Hostname": null, "IP Address": null })], "SEA04").errors).toEqual([]);
+    expect(importDcim([item({ "Hostname": null })], "SEA04").errors[0]).toContain("missing Hostname");
+    expect(importDcim([item({ "Class": "Toaster" })], "SEA04").errors[0]).toContain('Class "Toaster"');
+  });
+
   it("rejects an empty or non-list export", () => {
     expect(importDcim([], "SEA04").errors).toHaveLength(1);
     expect(importDcim({ items: [] }, "SEA04").errors).toHaveLength(1);
@@ -67,7 +76,9 @@ describe("importDcim", () => {
 describe("finding a device by its DCIM Name or IP", () => {
   const { assets } = importDcim(mockDcimExport("SEA04"), "SEA04");
   it("matches the Name field and the management IP from chat text", () => {
-    expect(findAsset(assets, parseAssetRef("CMP-SEA04-029 has an amber PSU light"))?.hostname).toBe("sea04-r12-u18");
-    expect(findAsset(assets, parseAssetRef("10.40.13.6 stopped responding"))?.hostname).toBe("sea04-r13-u6");
+    expect(findAsset(assets, parseAssetRef("SEA04-R12-CMP09 has an amber PSU light"))?.hostname).toBe("sea04-r12-u18");
+    expect(findAsset(assets, parseAssetRef("10.40.10.10 stopped responding"))?.hostname).toBe("sea04-r10-u10");
+    expect(findAsset(assets, parseAssetRef("SEA04-R13-IBSPINE01 port 12 has low light levels"))?.kind).toBe("network");
+    expect(findAsset(assets, parseAssetRef("sea04-r10-ibleaf01 is flapping"))?.name).toBe("SEA04-R10-IBLEAF01");
   });
 });

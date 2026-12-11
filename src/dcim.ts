@@ -1,7 +1,7 @@
 // DCIM import. The agent's asset records, and the rack elevations drawn from them, come from a
 // dcTrack-style export: one item per device with Name, Serial Number, IP Address, Hostname, Cabinet,
 // U Position, and RU Height. Every import is validated before it replaces the site's records.
-import type { Asset } from "./logic";
+import type { Asset, DeviceKind } from "./logic";
 
 /** Rack height for every cabinet at the site. */
 export const RACK_UNITS = 48;
@@ -9,9 +9,10 @@ export const RACK_UNITS = 48;
 /** One device as it appears in a dcTrack-style export. Numbers may arrive as strings. */
 export interface DcimItem {
   "Name": string;
+  "Class"?: string; // GPU Server, Server, Storage, Network, Management, or Passive (default Server)
   "Serial Number": string;
   "IP Address"?: string | null;
-  "Hostname": string;
+  "Hostname"?: string | null; // required except for Passive items such as patch panels
   "Cabinet": string; // e.g. SEA04-R12
   "U Position": number | string; // lowest RU the device occupies, 1 = bottom of the rack
   "RU Height": number | string;
@@ -30,6 +31,17 @@ const int = (v: unknown): number | null => {
   return typeof n === "number" && Number.isInteger(n) ? n : null;
 };
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+/** Maps the DCIM Class to the agent's device kind. Accepts a few common spellings. */
+const CLASS_MAP: Record<string, DeviceKind> = {
+  "gpu server": "gpu", gpu: "gpu",
+  server: "compute", "cpu server": "compute", compute: "compute",
+  storage: "storage", "storage server": "storage",
+  network: "network", switch: "network",
+  management: "management", console: "management", kvm: "management",
+  passive: "passive", "patch panel": "passive",
+};
+export const DCIM_CLASSES = ["GPU Server", "Server", "Storage", "Network", "Management", "Passive"];
+
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 
 /** Validates a DCIM export and maps it to the agent's asset records. Any error rejects the whole import. */
@@ -44,6 +56,8 @@ export function importDcim(items: unknown, site: string): DcimImport {
     const item = (raw ?? {}) as Record<string, unknown>;
     const name = str(item["Name"]);
     const label = name || `item ${i + 1}`;
+    const classText = str(item["Class"]) || "Server";
+    const kind = CLASS_MAP[classText.toLowerCase()];
     const serial = str(item["Serial Number"]).toUpperCase();
     const hostname = str(item["Hostname"]).toLowerCase();
     const cabinet = str(item["Cabinet"]);
@@ -55,10 +69,11 @@ export function importDcim(items: unknown, site: string): DcimImport {
     const height = int(item["RU Height"]);
     const rack = int(cabinet.match(/R(\d{1,3})$/i)?.[1]);
 
-    const missing = (
-      [["Name", name], ["Serial Number", serial], ["Hostname", hostname], ["Cabinet", cabinet], ["Make", make], ["Model", model]] as const
-    ).filter(([, v]) => !v).map(([k]) => k);
+    const required: [string, string][] = [["Name", name], ["Serial Number", serial], ["Cabinet", cabinet], ["Make", make], ["Model", model]];
+    if (kind !== "passive") required.push(["Hostname", hostname]); // patch panels have no hostname
+    const missing = required.filter(([, v]) => !v).map(([k]) => k);
     if (missing.length) errors.push(`${label}: missing ${missing.join(", ")}.`);
+    if (!kind) errors.push(`${label}: Class "${classText}" should be one of ${DCIM_CLASSES.join(", ")}.`);
     if (cabinet && rack == null) errors.push(`${label}: cabinet "${cabinet}" should end in R<number>, for example ${site.toUpperCase()}-R12.`);
     if (u == null || u < 1 || u > RACK_UNITS) errors.push(`${label}: U Position must be a whole number from 1 to ${RACK_UNITS}.`);
     if (height == null || height < 1 || height > RACK_UNITS) errors.push(`${label}: RU Height must be a whole number from 1 to ${RACK_UNITS}.`);
@@ -82,8 +97,8 @@ export function importDcim(items: unknown, site: string): DcimImport {
         occupied.set(`${rack}:${ru}`, label);
       }
     }
-    if (rack != null && u != null && height != null) {
-      assets.push({ serial, hostname, name, ip, rack, u, height, model, vendor: make, status: "in_service", warranty_end: warranty });
+    if (rack != null && u != null && height != null && kind) {
+      assets.push({ serial, hostname, kind, name, ip, rack, u, height, model, vendor: make, status: "in_service", warranty_end: warranty });
     }
   });
 

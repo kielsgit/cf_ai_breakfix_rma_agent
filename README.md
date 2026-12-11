@@ -68,24 +68,36 @@ flowchart TD
 
 ![Rack elevations](docs/elevations.png)
 
-The asset records, and the rack elevations drawn from them, come from a dcTrack-style DCIM export (`src/dcim.ts`). Each device carries the DCIM fields **Name**, **Serial Number**, **IP Address**, **Hostname**, **Cabinet**, **U Position**, **RU Height**, **Make**, **Model**, and **Warranty End**. The demo site starts from a mock export (`mockDcimExport` in `src/data.ts`) that goes through the same importer as a real one.
+The asset records, and the rack elevations drawn from them, come from a dcTrack-style DCIM export (`src/dcim.ts`). Each device carries the DCIM fields **Name**, **Class**, **Serial Number**, **IP Address**, **Hostname**, **Cabinet**, **U Position**, **RU Height**, **Make**, **Model**, and **Warranty End**. The demo site starts from a mock export (`mockDcimExport` in `src/data.ts`) that goes through the same importer as a real one.
 
-- **48 RU cabinets**, with RU numbers up the left side (1 at the bottom). Each device sits at its U Position and spans its RU Height; empty RUs show as open slots, and device color shows its status.
-- **Device label** defaults to the DCIM **Name**; the menu to the right of the racks switches every label to **Serial Number**, **IP Address**, or **Hostname**. The choice is remembered in the browser. Hover a device for all of its fields; click it to start a report about it.
-- **Engineers can name a device any way the DCIM knows it**: hostname, serial, Name (`CMP-SEA04-029`), management IP (`10.40.12.18`), or cabinet and U.
+**The demo pod is a hybrid layout** in four 48 RU cabinets, 50 devices:
+
+| Cabinet | Role | Devices |
+|---|---|---|
+| SEA04-R10 | GPU compute | 4x NVIDIA DGX H100 (8U); Arista 7050CX3 ToR, NVIDIA QM9700 InfiniBand leaf, Arista 7010TX management switch, fiber patch panel; Lantronix console server |
+| SEA04-R11 | GPU compute | 4x Supermicro SYS-821GE-TNHR 8-GPU H100 servers (8U); same network stack |
+| SEA04-R12 | CPU compute | 14x Dell PowerEdge R760 (2U); ToR, management switch, patch panel |
+| SEA04-R13 | Storage and management | 2x QM9700 InfiniBand spines, 2x Arista Ethernet spines, management switch, Raritan KVM, console server, 4x Dell R7625 NVMe storage servers, 2x Dell R760 head nodes, 2 patch panels |
+
+Device classes (DCIM **Class**): GPU Server, Server, Storage, Network, Management, and Passive. Passive items such as patch panels have no hostname or IP, can't be opened as repairs, and don't count toward availability. Makes and models are real products used to make the layout realistic; serials, names, and IPs are fictional.
+
+- **48 RU cabinets**, with RU numbers up the left side (1 at the bottom). Each device sits at its U Position and spans its RU Height; empty RUs show as open slots. Each cabinet is labeled with its role (GPU compute, CPU compute, storage and management).
+- **Color shows the device class** (GPU, CPU, storage, network, management, passive); a thick amber or red left edge and a dot show a device in repair or down.
+- **Device label** defaults to the DCIM **Name**; the menu to the right of the racks switches every label to **Serial Number**, **IP Address**, **Hostname**, **Make**, or **Model**. The choice is remembered in the browser. Hover a device for all of its fields; click it to start a report about it.
+- **Engineers can name a device any way the DCIM knows it**: hostname, serial, Name (`SEA04-R12-CMP09`, `SEA04-R13-IBSPINE01`), management IP (`10.40.12.18`), or cabinet and U.
 - **Imports are validated before anything changes**: required fields, U Position and RU Height within 1 to 48, nothing running past the top of a 48 RU rack, no overlapping devices in a cabinet, no duplicate Names, serials, or hostnames, valid IPv4 addresses and dates. Any error rejects the whole import, and imports are refused while repairs are open so no repair loses its record.
 
 ```bash
 curl -X POST https://<your-worker>/api/sites/SEA04/dcim \
   -H "Content-Type: application/json" \
-  -d '{"source":"dcTrack export 2026-12-10","items":[{"Name":"CMP-SEA04-001","Serial Number":"SN-SEA040001","IP Address":"10.40.10.2","Hostname":"sea04-r10-u2","Cabinet":"SEA04-R10","U Position":2,"RU Height":2,"Make":"Dell","Model":"PowerEdge R760","Warranty End":"2025-06-30"}]}'
+  -d '{"source":"dcTrack export 2026-12-10","items":[{"Name":"SEA04-R12-CMP01","Class":"Server","Serial Number":"SN-SEA040001","IP Address":"10.40.12.2","Hostname":"sea04-r12-u2","Cabinet":"SEA04-R12","U Position":2,"RU Height":2,"Make":"Dell","Model":"PowerEdge R760","Warranty End":"2026-06-30"}]}'
 ```
 
 **Production next step:** a scheduled sync (a Cron Trigger) that pulls items from the dcTrack REST API, runs them through the same validation, and writes repair status changes back to DCIM.
 
 ## Notifications
 
-Every event is routed by a small, unit-tested rule set (`src/notify.ts`): notify the one owner who can act, on a channel that matches the urgency, and page only when it's urgent.
+Every event is routed by a small, unit-tested rule set (`src/notify.ts`): notify the one owner who can act, on a channel that matches the urgency, and page only when it's urgent. GPU servers and network switches are critical devices: one switch down takes many servers with it.
 
 | When | Who | Channel | Urgency |
 |---|---|---|---|
@@ -93,7 +105,7 @@ Every event is routed by a small, unit-tested rule set (`src/notify.ts`): notify
 | 75% of a stage's SLA used | Stage owner (engineer, or vendor for parts) | Chat; email to vendor | Act soon |
 | Part delivery SLA missed | Vendor account team | Email + chat | Escalation |
 | Replacement or validation SLA missed | Site lead | Chat mention | Escalation |
-| GPU node down, GPU SLA missed, second validation failure | On-call manager | Page (auto-resolves when fixed) | Urgent |
+| GPU server or network switch down, or its SLA missed; any second validation failure | On-call manager | Page (auto-resolves when fixed) | Urgent |
 
 **How it works:**
 - **75% warnings** are scheduled with a Durable Object alarm, one per site, set to the next warning that's due. A stage gets one warning; a stage that has already breached gets none.
@@ -114,8 +126,10 @@ Every event is routed by a small, unit-tested rule set (`src/notify.ts`): notify
 Two demo paths, both available as one-click prompts in the UI:
 
 1. **RMA path**: `sea04-r12-u18 won't POST, amber light on PSU2`. There are no PSU spares on site, so the workflow opens an RMA with a 5-minute demo part-delivery SLA. Wait it out to see the automatic escalation, or click **RMA part arrived**, then **Part replaced**, then **Validation passed**.
-2. **Spare path**: `rack 11 U6 is throwing uncorrectable ECC errors on DIMM B2`. A DIMM spare is reserved right away and the spare count drops.
-3. **Page path**: `sea04-r13-u6 GPU 3 fell off the bus, Xid 79`. A GPU node is critical, so on-call is paged (see the Notifications panel); the page closes itself when the repair is validated.
+2. **Spare path**: `rack 12 U6 is throwing uncorrectable ECC errors on DIMM B2`. A DIMM spare is reserved right away and the spare count drops.
+3. **GPU page path**: `sea04-r10-u10 GPU 3 fell off the bus, Xid 79`. A DGX H100 is critical, so on-call is paged (see the Notifications panel) and an RMA opens with NVIDIA; the page closes itself when the repair is validated.
+4. **Network path**: `SEA04-R13-IBSPINE01 port 12 has low light levels and is flapping`. An InfiniBand spine is critical, so on-call is paged, and an optic spare is reserved.
+5. **Passive device**: `SEA04-R12-FPP01 has a cracked connector`. The agent explains that a patch panel has no parts to replace and asks for the device on the other end of the link.
 
 Open **SLA settings** to change the target for each stage in minutes, hours, or days (for example 1 minute to see an escalation right away, or 4 hours for a realistic vendor SLA), up to 7 days. New targets apply to stages that start after you save; a running stage keeps the target it started with, and the countdown on its card matches what the workflow enforces.
 
@@ -175,7 +189,7 @@ src/llm.ts       Workers AI prompts, JSON schema, and the offline fallback parse
 src/notify.ts    Notification routing rules and 75% warning timing (unit tested)
 src/dcim.ts      DCIM export import and validation: fields, 48 RU limit, overlaps (unit tested)
 src/logic.ts     Deterministic logic and metrics (unit tested)
-src/data.ts      Mock site: 35 servers in 4 racks, spares, and repair history
+src/data.ts      Mock DCIM export for a hybrid pod (50 devices, 4 cabinets), spares, and repair history
 pages/           Chat UI (Cloudflare Pages)
 test/            Vitest unit tests
 PROMPTS.md       AI-assisted development prompt history

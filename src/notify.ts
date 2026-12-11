@@ -1,7 +1,7 @@
 // Notification routing. Pure logic, unit tested: which events notify whom, on which channel, how urgently.
 // The principle: notify the one owner who can act, on a channel that matches the urgency, and page
 // only when it's urgent. Everything informational stays in the site's chat channel.
-import { SLA_SHORT, type SlaStage } from "./logic";
+import { SLA_SHORT, type DeviceKind, type SlaStage } from "./logic";
 
 export type NotifyEvent =
   | "repair_opened"
@@ -22,7 +22,8 @@ export interface NotifyContext {
   hostname: string;
   part: string;
   vendor: string;
-  critical: boolean; // GPU nodes: an outage pages on-call
+  critical: boolean; // GPU servers and network switches: an outage pages on-call
+  kindLabel?: string; // e.g. "GPU server", "Network switch"
   stage?: SlaStage;
   rma?: string | null;
   minutesLeft?: number;
@@ -45,9 +46,13 @@ export function warningTime(stageStartedAt: number, slaMinutes: number): number 
   return stageStartedAt + Math.round(slaMinutes * 60_000 * WARN_AT);
 }
 
-/** High-value assets where an outage is urgent on its own: the GPU nodes. */
-export function isCriticalAsset(model: string): boolean {
-  return /\b(H100|A100|GPU)\b/i.test(model);
+/**
+ * Devices whose outage is urgent on its own: GPU servers (the most expensive capacity) and network
+ * switches (one switch down takes many servers with it). CPU, storage, and management devices escalate
+ * through the site lead instead.
+ */
+export function isCriticalAsset(kind: DeviceKind): boolean {
+  return kind === "gpu" || kind === "network";
 }
 
 export function audiences(site: string, vendor: string) {
@@ -72,7 +77,7 @@ export function route(event: NotifyEvent, c: NotifyContext): Delivery[] {
     case "repair_opened": {
       const out: Delivery[] = [{ channel: "chat", audience: a.siteTeam, urgency: "info", message: `${who}: repair opened, suspected ${part}.` }];
       if (c.critical) {
-        out.push({ channel: "page", audience: a.onCall, urgency: "urgent", action: "trigger", message: `${who}: GPU node out of service (${part}). Repair in progress.` });
+        out.push({ channel: "page", audience: a.onCall, urgency: "urgent", action: "trigger", message: `${who}: ${c.kindLabel ?? "Critical device"} out of service (${part}). Repair in progress.` });
       }
       return out;
     }
@@ -100,7 +105,7 @@ export function route(event: NotifyEvent, c: NotifyContext): Delivery[] {
       }
       const out: Delivery[] = [{ channel: "chat", audience: a.siteLead, urgency: "escalation", message: `${who}: ${stage} SLA (${c.slaText}) missed. Needs an engineer now.` }];
       if (c.critical) {
-        out.push({ channel: "page", audience: a.onCall, urgency: "urgent", action: "trigger", message: `${who}: GPU node ${stage} SLA missed.` });
+        out.push({ channel: "page", audience: a.onCall, urgency: "urgent", action: "trigger", message: `${who}: ${(c.kindLabel ?? "critical device").toLowerCase()} ${stage} SLA missed.` });
       }
       return out;
     }
@@ -126,5 +131,5 @@ export const ROUTING_RULES: { event: string; audience: string; channel: string; 
   { event: "75% of a stage's SLA used", audience: "Stage owner (engineer, or vendor for parts)", channel: "Chat; email to vendor", urgency: "act_soon" },
   { event: "Part delivery SLA missed", audience: "Vendor account team", channel: "Email + chat", urgency: "escalation" },
   { event: "Replacement or validation SLA missed", audience: "Site lead", channel: "Chat mention", urgency: "escalation" },
-  { event: "GPU node down, GPU SLA missed, second validation failure", audience: "On-call manager", channel: "Page (auto-resolves when fixed)", urgency: "urgent" },
+  { event: "GPU server or network switch down, or its SLA missed; any second validation failure", audience: "On-call manager", channel: "Page (auto-resolves when fixed)", urgency: "urgent" },
 ];

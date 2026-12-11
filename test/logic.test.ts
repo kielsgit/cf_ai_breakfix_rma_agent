@@ -26,10 +26,17 @@ function repair(over: Partial<Repair>): Repair {
 }
 
 describe("seed data", () => {
-  it("builds 35 assets across 4 racks with unique serials and hostnames", () => {
-    expect(assets).toHaveLength(35);
-    expect(new Set(assets.map((a) => a.serial)).size).toBe(35);
-    expect(new Set(assets.map((a) => a.hostname)).size).toBe(35);
+  it("builds a hybrid pod: 50 devices in 4 cabinets, unique serials, hostnames on everything but patch panels", () => {
+    expect(assets).toHaveLength(50);
+    expect(new Set(assets.map((a) => a.serial)).size).toBe(50);
+    const active = assets.filter((a) => a.kind !== "passive");
+    expect(active).toHaveLength(45);
+    expect(new Set(active.map((a) => a.hostname)).size).toBe(45);
+    expect(assets.filter((a) => a.kind === "passive").every((a) => a.hostname === "")).toBe(true);
+    const kinds = (rack: number) => new Set(assets.filter((a) => a.rack === rack).map((a) => a.kind));
+    expect(kinds(10)).toEqual(new Set(["passive", "network", "gpu", "management"]));
+    expect(kinds(12)).toEqual(new Set(["passive", "network", "compute"]));
+    expect(kinds(13)).toEqual(new Set(["passive", "network", "management", "storage"]));
   });
 });
 
@@ -38,11 +45,12 @@ describe("findAsset", () => {
     expect(findAsset(assets, { hostname: "SEA04-R12-U18" })?.rack).toBe(12);
   });
   it("matches by serial", () => {
-    expect(findAsset(assets, { serial: "sn-sea040001" })?.hostname).toBe("sea04-r10-u2");
+    expect(findAsset(assets, { serial: "sn-sea040001" })?.hostname).toBe("sea04-r10-con01");
   });
-  it("matches a U position inside a multi-U GPU node", () => {
-    // GPU nodes in rack 13 are 4U tall starting at U6, so U8 is the same server.
-    expect(findAsset(assets, { rack: 13, u: 8 })?.hostname).toBe("sea04-r13-u6");
+  it("matches a U position inside a multi-U GPU server", () => {
+    // DGX H100s are 8U; the one at U10 occupies U10-U17, so U14 is the same server.
+    expect(findAsset(assets, { rack: 10, u: 14 })?.hostname).toBe("sea04-r10-u10");
+    expect(findAsset(assets, { rack: 10, u: 14 })?.model).toContain("DGX H100");
   });
   it("returns null for an unknown server", () => {
     expect(findAsset(assets, { hostname: "sea04-r99-u1" })).toBeNull();
@@ -80,8 +88,13 @@ describe("fallbackIntent", () => {
 
 describe("metrics", () => {
   it("counts degraded as available and in-repair or down as not", () => {
-    const set = assets.slice(0, 4).map((a, i) => ({ ...a, status: (["in_service", "degraded", "in_repair", "down"] as const)[i] }));
+    const set = assets.filter((a) => a.kind === "compute").slice(0, 4).map((a, i) => ({ ...a, status: (["in_service", "degraded", "in_repair", "down"] as const)[i] }));
     expect(availabilityPct(set)).toBe(50);
+  });
+  it("leaves passive devices such as patch panels out of availability", () => {
+    const panel = assets.find((a) => a.kind === "passive")!;
+    const server = { ...assets.find((a) => a.kind === "compute")!, status: "down" as const };
+    expect(availabilityPct([panel, server])).toBe(0);
   });
   it("averages time to repair over resolved repairs in the window", () => {
     const repairs = [

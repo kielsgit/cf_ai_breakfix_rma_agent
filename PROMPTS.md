@@ -153,3 +153,24 @@ Between the build and the next change, I asked the AI for help deploying, in a s
 3. **Rack elevations** (`pages/`): 48 RU cabinets with RU numbers on the left (1 at the bottom), devices placed by U Position and spanning their RU Height, empty RUs shown as open slots, and device color by status. A **Device label** menu to the right of the racks switches labels between Name (default), Serial Number, IP Address, and Hostname, and remembers the choice.
 4. **Lookup**: engineers can name a device in chat by its DCIM Name or IP address as well as hostname, serial, or rack and U.
 5. **Checks**: 8 new DCIM tests (42 passing); a browser test confirming 48 RU labels from 48 at the top to 1 at the bottom, the R12 U18 label reading CMP-SEA04-029, SN-SEA040029, 10.40.12.18, and sea04-r12-u18 as the menu changes, and the choice surviving a reload; API tests for lookup by Name and IP, an overlapping import rejected, a valid import with a new top-of-rack switch at U46, and an import refused while repairs were open; and an upgrade test from the deployed version. During the work, a page edit went wrong (a text replacement matched the wrong closing tag and garbled the page file); the AI caught it in the browser test, restored the file from Git, and reapplied the change. The screenshot check also caught a legend swatch picking up an unrelated style, which was fixed.
+
+## 12. A hybrid rack layout for the demo
+
+> For the demo, we should have a better example of rack elevations that show hybrid setup.
+> Use these rack elevations as an example
+> (link to an image in Google Drive: "AI Cluster Pod Rack Elevations (8 Racks, DGX H100)", an AI-generated infographic showing GPU compute racks with ToR, InfiniBand leaf, and fiber patch panels above four DGX H100 servers, a CPU management server and console server below them, and a separate storage and management rack with spine switches, KVM, and NVMe storage servers)
+
+**Result:** The AI read the image through the Google Drive connector and pointed out where it disagreed with real hardware and with the project's standard: it shows 42U racks (the project uses 48 RU, as instructed earlier) and a Dell R760 as 1U (it is 2U). The AI also found and fixed an error in its own earlier mock data: the Supermicro SYS-821GE-TNHR is an 8U server, not 4U. It then rebuilt the demo site as a hybrid pod following the image's device mix:
+
+1. **Layout** (`src/data.ts`): four 48 RU cabinets, 50 devices. Two GPU racks (4x NVIDIA DGX H100, and 4x Supermicro 8-GPU H100 servers, 8U each) with an Arista ToR, NVIDIA QM9700 InfiniBand leaf, management switch, fiber patch panel, and console server; a CPU rack of 14 Dell R760s; and a storage and management rack with InfiniBand and Ethernet spines, a KVM, a console server, four NVMe storage servers, and two head nodes.
+2. **Device classes**: a DCIM **Class** field (GPU Server, Server, Storage, Network, Management, Passive). Patch panels have no hostname or IP, can't be opened as repairs (the agent asks for the device on the other end of the link), and are left out of availability. GPU servers and network switches are critical and page on-call.
+3. **Elevations**: color by class, an amber or red edge and dot for status, a role under each cabinet name, and a legend.
+4. **Upgrade**: live demo sites switch to the new layout automatically when no repair is open (repair history is kept); with a repair open, the old layout stays until the repair closes or the demo is reset. Imported DCIM data is never replaced.
+
+## 13. Make and Model labels
+
+> Add the option to select Make or Model to the drop-down menu for the text listed on the assets.
+
+**Result:** The AI added **Make** and **Model** to the Device label menu, alongside Name, Serial Number, IP Address, and Hostname. When labels show the model, the second line on tall devices shows the make and RU height instead of repeating the model.
+
+**Checks for prompts 12 and 13:** 44 unit tests passing (updated for the new layout, plus tests for passive devices, device classes, and critical devices); a browser test of all six label options on a compute server, a DGX, and a patch panel; chat tests for a GPU page with an NVIDIA RMA, an InfiniBand spine optic with a page and a spare, a DIMM on an out-of-warranty server, and a patch panel report being declined; and upgrade tests from the deployed version with and without an open repair. The screenshot check led to a smaller font on 1U devices so their names fit.

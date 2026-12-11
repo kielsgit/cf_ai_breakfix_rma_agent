@@ -15,9 +15,10 @@ describe("warningTime", () => {
 });
 
 describe("isCriticalAsset", () => {
-  it("treats GPU nodes as critical", () => {
-    expect(isCriticalAsset("SYS-821GE-TNHR (8x H100)")).toBe(true);
-    expect(isCriticalAsset("PowerEdge R760")).toBe(false);
+  it("treats GPU servers and network switches as critical, and nothing else", () => {
+    expect(isCriticalAsset("gpu")).toBe(true);
+    expect(isCriticalAsset("network")).toBe(true);
+    for (const k of ["compute", "storage", "management", "passive"] as const) expect(isCriticalAsset(k)).toBe(false);
   });
 });
 
@@ -29,9 +30,10 @@ describe("route", () => {
   });
 
   it("pages on-call when a GPU node goes down", () => {
-    const out = route("repair_opened", ctx({ critical: true, hostname: "sea04-r13-u6", part: "gpu" }));
+    const out = route("repair_opened", ctx({ critical: true, hostname: "sea04-r10-u10", part: "gpu", kindLabel: "GPU server" }));
     expect(channels(out)).toEqual(["chat:info", "page:urgent"]);
     expect(out[1]).toMatchObject({ audience: "On-call manager (PagerDuty)", action: "trigger" });
+    expect(out[1].message).toContain("GPU server out of service");
   });
 
   it("warns the vendor by email before a part delivery breach, and the engineer in chat for other stages", () => {
