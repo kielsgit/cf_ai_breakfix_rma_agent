@@ -1,5 +1,6 @@
 // Workers AI (Llama 3.3). The model reads what the engineer typed and turns it into a structured intent.
 // It never decides repair outcomes or computes metrics; the Durable Object and the Workflow do that.
+import { ungroundedNumbers } from "./report";
 import { PART_TYPES, guessPart, isPartType, isStepEvent, parseAssetRef, type PartType, type StepEvent } from "./logic";
 
 export const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
@@ -193,4 +194,44 @@ export async function answerFromFacts(ai: Ai, question: string, facts: string): 
     console.warn("Workers AI answer failed, returning facts directly:", String(err));
   }
   return facts;
+}
+
+/**
+ * Writes the summary at the top of a report. The model gets only the facts computed in code, and its
+ * answer is rejected if it contains any number that isn't in those facts. When the model is unavailable
+ * or fails that check, the summary written in code (`templateSummary`) is used instead.
+ */
+export async function writeReportSummary(
+  ai: Ai,
+  facts: string,
+  fallback: string,
+): Promise<{ text: string; source: "llm" | "template" }> {
+  try {
+    const result = (await ai.run(MODEL, {
+      messages: [
+        {
+          role: "system",
+          content:
+            "You write the summary at the top of a weekly business review for a data center operations leader. " +
+            "Use ONLY the facts provided. Copy every number exactly as written in the facts: do not round, convert units, add, subtract, or estimate. " +
+            "Do not mention a number that is not in the facts. Do not guess causes. " +
+            "Write one paragraph of 4 to 6 plain sentences, no lists, no headings, no markdown. " +
+            "Cover availability and how it changed, repair volume and time to repair, the most common failed part, SLA and vendor performance, and name any vendor rated poor or watch. " +
+            "End with one sentence on what to follow up on, based only on the facts.",
+        },
+        { role: "user", content: `Facts:\n${facts}` },
+      ],
+      temperature: 0.2,
+      max_tokens: 450,
+    })) as { response?: unknown };
+    const text = typeof result.response === "string" ? result.response.trim() : "";
+    if (text) {
+      const invented = ungroundedNumbers(text, facts);
+      if (invented.length === 0) return { text: text.slice(0, 2500), source: "llm" };
+      console.warn("Report summary rejected, it contained numbers not in the facts:", invented.join(", "));
+    }
+  } catch (err) {
+    console.warn("Workers AI report summary failed, using the template summary:", String(err));
+  }
+  return { text: fallback, source: "template" };
 }

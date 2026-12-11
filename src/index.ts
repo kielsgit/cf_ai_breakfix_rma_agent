@@ -18,8 +18,8 @@ export default {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
 
-    // /api/sites/:site/(ws|state|chat|sla|dcim|reset)
-    const m = url.pathname.match(/^\/api\/sites\/([A-Za-z]{3}\d{2})\/(ws|state|chat|sla|dcim|reset)$/);
+    // /api/sites/:site/(ws|state|chat|sla|dcim|report|reset)
+    const m = url.pathname.match(/^\/api\/sites\/([A-Za-z]{3}\d{2})\/(ws|state|chat|sla|dcim|report|reset)$/);
     if (!m) {
       if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
       return env.ASSETS.fetch(request); // the Pages UI, for local dev on one origin
@@ -60,6 +60,13 @@ export default {
         const items = Array.isArray(body) ? body : body?.items;
         const source = !Array.isArray(body) && typeof body?.source === "string" ? body.source : "dcTrack export";
         const result = await stub.importDcimExport(site, items, source);
+        return json(result, result.ok ? 200 : 400);
+      }
+      case "report": {
+        if (request.method !== "POST") return json({ error: "POST required" }, 405);
+        // No body (or no dates) is the weekly report; {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} is an ad-hoc report.
+        const body = (await request.json().catch(() => ({}))) as { from?: unknown; to?: unknown } | null;
+        const result = await stub.report(site, { from: body?.from, to: body?.to });
         return json(result, result.ok ? 200 : 400);
       }
       case "reset":

@@ -58,6 +58,7 @@ export interface Repair {
   path: "spare" | "rma" | null;
   rma_number: string | null;
   rma_opened_at: number | null; // epoch ms
+  part_received_at: number | null; // epoch ms, when the RMA part arrived on site
   sla_breached: number; // 1 if any stage missed its SLA
   breached_stages: string; // comma-separated SLA stages that were breached
   stage_started_at: number | null; // epoch ms, when the current stage began

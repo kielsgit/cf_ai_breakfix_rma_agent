@@ -4,7 +4,7 @@ import { importDcim, type DcimItem } from "./dcim";
 import type { Asset, PartType } from "./logic";
 
 /** Bump when the demo layout changes, so existing demo sites are re-seeded with it. */
-export const DEMO_LAYOUT_VERSION = "site-v4-20"; // v4: 20 cabinets in two rows
+export const DEMO_LAYOUT_VERSION = "site-v4-20-h2"; // v4: 20 cabinets in two rows; h2: repair history reaches into the last 7 days
 
 type Dev = { cls: string; make: string; model: string; ru: number; role: string };
 
@@ -153,13 +153,18 @@ export interface SeedRepair {
   hours: number; // open to resolved
   path: "spare" | "rma";
   missedPartSla?: boolean; // the vendor missed its part delivery SLA
+  partHours?: number; // RMA path: open to part on site
 }
 
 export const SEED_HISTORY: SeedRepair[] = [
-  { host: (s) => `${s}-r08-u26`, part: "gpu", symptom: "GPU 4 Xid 79, fell off the bus", daysAgo: 4, hours: 52, path: "rma", missedPartSla: true },
+  { host: (s) => `${s}-r04-u6`, part: "psu", symptom: "PSU 1 failed, amber light, running on a single feed", daysAgo: 0.7, hours: 9, path: "rma", partHours: 5 },
+  { host: (s) => `${s}-r06-u24`, part: "nvme", symptom: "NVMe drive 3 predictive failure", daysAgo: 1.5, hours: 2.5, path: "spare" },
+  { host: (s) => `${s}-r14-u18`, part: "gpu", symptom: "GPU 5 uncorrectable ECC errors, node drained", daysAgo: 3.5, hours: 71, path: "rma", missedPartSla: true, partHours: 54 },
+  { host: (s) => `${s}-r08-u26`, part: "gpu", symptom: "GPU 4 Xid 79, fell off the bus", daysAgo: 4, hours: 52, path: "rma", missedPartSla: true, partHours: 38 },
+  { host: (s) => `${s}-r17-u4`, part: "dimm", symptom: "Correctable ECC errors above threshold on DIMM B1", daysAgo: 5.5, hours: 2, path: "spare" },
   { host: (s) => `${s}-r10-ibleaf01`, part: "optic", symptom: "Port 7 transceiver low RX power, link flapping", daysAgo: 8, hours: 1.5, path: "spare" },
   { host: (s) => `${s}-r13-u32`, part: "nvme", symptom: "NVMe drive 14 reporting media errors", daysAgo: 11, hours: 3, path: "spare" },
   { host: (s) => `${s}-r03-u8`, part: "dimm", symptom: "Correctable ECC errors above threshold on DIMM A4", daysAgo: 15, hours: 2, path: "spare" },
   { host: (s) => `${s}-r15-u18`, part: "fan", symptom: "Fan 3 failed, GPU 6 thermal throttling", daysAgo: 19, hours: 2.5, path: "spare" },
-  { host: (s) => `${s}-r13-u22`, part: "psu", symptom: "Head node PSU 2 failed, running on a single feed", daysAgo: 24, hours: 26, path: "rma" },
+  { host: (s) => `${s}-r13-u22`, part: "psu", symptom: "Head node PSU 2 failed, running on a single feed", daysAgo: 24, hours: 26, path: "rma", partHours: 20 },
 ];

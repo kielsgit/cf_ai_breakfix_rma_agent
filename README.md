@@ -6,7 +6,7 @@ An AI-powered break-fix and RMA agent for data center operations, built on Cloud
 
 *25-second walkthrough, recorded on a local build with the mock site. Try it live at the link below.*
 
-On-site engineers report hardware failures in plain language ("sea04-r12-u18 won't POST, amber light on PSU2"). The agent finds the server in the DCIM record, checks on-site spares, opens a vendor RMA when there is no spare, holds the vendor to its SLA, and walks the repair through replacement and validation until the server is back in service. Everyone watching the site sees availability, open repairs, SLA timers, and spares update in real time.
+On-site engineers report hardware failures in plain language ("sea04-r12-u18 won't POST, amber light on PSU2"). The agent finds the server in the DCIM record, checks on-site spares, opens a vendor RMA when there is no spare, holds the vendor to its SLA, and walks the repair through replacement and validation until the server is back in service. Everyone watching the site sees availability, open repairs, SLA timers, and spares update in real time. One click produces a weekly business review with a vendor scorecard, and an ad-hoc report covers any date range.
 
 All data is mock data for a fictional site (SEA04). No real company data, serials, or credentials.
 
@@ -89,7 +89,7 @@ The asset records, and the rack elevations drawn from them, come from a dcTrack-
 
 Every compute, GPU, and storage cabinet has its top-of-rack network at the top: a fiber patch panel, an Arista ToR, an NVIDIA QM9700 InfiniBand leaf in GPU cabinets, and an Arista management switch.
 
-The site also starts with six closed repairs from the last month, spread across the hall and one on each kind of device (a DGX GPU RMA in R08 where the vendor missed its delivery SLA, an InfiniBand leaf optic in R10, an NVMe drive in R13, a DIMM in R03, a fan in a Supermicro GPU server in R15, and a head node power supply RMA in R13), so **Recently closed** and MTTR are meaningful on first load. Each closed repair shows the device's DCIM Name and class, the symptom, make and model, spare or RMA number, time to repair, and any SLA it missed.
+The site also starts with ten closed repairs from the last month, spread across the hall and across vendors and device classes: five in the last week, so the weekly report has something to show (a PSU RMA on a Dell server, an NVMe drive, a GPU RMA on a Supermicro server and another on a DGX where each vendor missed its delivery SLA, and a DIMM), and five earlier (an InfiniBand leaf optic in R10, an NVMe drive in R13, a DIMM in R03, a fan in a Supermicro GPU server in R15, and a head node power supply RMA in R13). **Recently closed** and MTTR are meaningful on first load. Each closed repair shows the device's DCIM Name and class, the symptom, make and model, spare or RMA number, time to repair, and any SLA it missed.
 
 Device classes (DCIM **Class**): GPU Server, Server, Storage, Network, Management, and Passive. Passive items such as patch panels have no hostname or IP, can't be opened as repairs, and don't count toward availability. Makes and models are real products used to make the layout realistic; serials, names, and IPs are fictional.
 
@@ -142,6 +142,28 @@ Every event is routed by a small, unit-tested rule set (`src/notify.ts`): notify
 
 **Production next steps:** PagerDuty Events API v2 for pages (the repair ID as the dedup key, so trigger and resolve match), a Slack bot token to keep one thread per repair, Email Workers for vendor escalations, and Cloudflare Queues for fan-out at higher volume.
 
+## Reports: weekly business review and vendor scorecard
+
+Click **Reports** in the header, then **Weekly report**. One click produces the last 7 days of the site, compared with the 7 days before:
+
+- **Availability**, **time to repair** (mean and median), **repairs by part**, and **SLA performance** by stage, with the vendor-owned stage (part delivery) kept apart from the site-owned ones (replacement, validation).
+- **A vendor scorecard**: repairs per vendor and per 100 devices, RMAs on time and late, on-time rate, average part delivery time, MTTR, and a rating (good at 90% on time or better, watch from 70%, poor below that).
+- **A summary paragraph** at the top, and the list of repairs behind the numbers.
+
+**Ad-hoc report**: pick a start and end date (UTC, both days included, up to 366 days) and click **Run ad-hoc report**. It has the same sections and is compared with the period of the same length just before it. **Copy as Markdown** puts the whole report on the clipboard, and **Print or save as PDF** prints only the report.
+
+**Division of labor, again:** every number comes from code (`src/report.ts`, unit tested) and the LLM only writes the summary from them.
+- The model receives a list of computed facts and is told to copy figures exactly and never calculate.
+- Its paragraph is then **checked in code**: if it contains any number that isn't in the facts, it is thrown away and a summary written in code is used instead. The report says which one you are reading.
+- If Workers AI is unavailable, the same fallback applies, so a report always comes back.
+
+**How the numbers work:**
+- *Availability* is time-weighted. A device counts as out from the moment its repair opens until it is resolved (an escalated repair counts as out until the end of the period), divided by all active devices times the period. Overlapping repairs on one device are merged, and patch panels are excluded.
+- *Part delivery on time* is the share of RMAs whose part arrived inside the part delivery SLA, over RMAs whose outcome is known (part arrived, or SLA already missed). RMAs still waiting inside the SLA are shown separately. The arrival time is recorded when the engineer reports the part received.
+- *Repairs* are attributed to the vendor of the failed device. Cancelled repairs are left out.
+
+The report is also available over HTTP (see the API table). Reports are computed from the repair records the site already keeps, so there is nothing extra to maintain.
+
 ## Try it
 
 Two demo paths, both available as one-click prompts in the UI:
@@ -151,6 +173,7 @@ Two demo paths, both available as one-click prompts in the UI:
 3. **GPU page path**: `sea04-r10-u10 GPU 3 fell off the bus, Xid 79`. A DGX H100 is critical, so on-call is paged (see the Notifications panel) and an RMA opens with NVIDIA; the page closes itself when the repair is validated.
 4. **Network path**: `SEA04-R13-IBSPINE01 port 12 has low light levels and is flapping`. An InfiniBand spine is critical, so on-call is paged, and an optic spare is reserved.
 5. **Passive device**: `SEA04-R12-FPP01 has a cracked connector`. The agent explains that a patch panel has no parts to replace and asks for the device on the other end of the link.
+6. **Reports**: click **Reports**, then **Weekly report**. The seeded history includes two vendors (NVIDIA and Supermicro) that missed their part delivery SLA, so the scorecard has something to flag. Resolve one of the repairs above, run the report again, and the numbers move. For a longer view, set the dates and click **Run ad-hoc report**.
 
 Open **SLA settings** to change the target for each stage in minutes, hours, or days (for example 1 minute to see an escalation right away, or 4 hours for a realistic vendor SLA), up to 7 days. New targets apply to stages that start after you save; a running stage keeps the target it started with, and the countdown on its card matches what the workflow enforces.
 
@@ -187,6 +210,7 @@ SLA targets start at 5 minutes for part delivery and 10 minutes each for replace
 | POST | `/api/sites/:site/chat` | `{"text":"..."}`, returns the agent's reply. Handy for testing with curl. |
 | POST | `/api/sites/:site/dcim` | `{"source":"...","items":[...]}` or a bare list of dcTrack-style items. Validates, then replaces the site's device records. |
 | POST | `/api/sites/:site/sla` | `{"awaiting_part":240,"awaiting_replacement":120,"awaiting_validation":60}` in minutes (1 to 10080). Same as the SLA settings panel. |
+| POST | `/api/sites/:site/report` | With no body: the weekly report (last 7 days). With `{"from":"2026-12-01","to":"2026-12-10"}` (UTC dates, up to 366 days): an ad-hoc report. Returns `report` (all numbers), `summary`, `summary_source` (`llm` or `template`), and `markdown`. |
 | POST | `/api/sites/:site/reset` | Restores the mock site and cancels open repair workflows. |
 
 Workflow events: `part_received`, `part_replaced`, `validation_result` (`{"passed": true|false}`). WebSocket clients can also send `{"type":"set_sla","targets":{...}}`.
@@ -194,7 +218,7 @@ Workflow events: `part_received`, `part_replaced`, `validation_result` (`{"passe
 ## Tests
 
 ```bash
-npm test          # Vitest: DCIM import validation, asset matching, intent checks, metrics, SLA math, notification routing
+npm test          # Vitest: DCIM import validation, asset matching, intent checks, metrics, SLA math, notification routing, report calculations and the summary number check
 npm run typecheck
 ```
 
@@ -210,6 +234,7 @@ src/llm.ts       Workers AI prompts, JSON schema, and the offline fallback parse
 src/notify.ts    Notification routing rules and 75% warning timing (unit tested)
 src/dcim.ts      DCIM export import and validation: fields, 48 RU limit, overlaps (unit tested)
 src/logic.ts     Deterministic logic and metrics (unit tested)
+src/report.ts    Weekly and ad-hoc report calculations, vendor scorecard, summary number check (unit tested)
 src/data.ts      Mock DCIM export for a 20-cabinet, two-row site (239 devices), spares, and repair history
 pages/           Chat UI (Cloudflare Pages)
 test/            Vitest unit tests
@@ -220,7 +245,9 @@ PROMPTS.md       AI-assisted development prompt history
 
 - The chat, SLA settings, and Reset demo are open to anyone with the link, so reviewers can try everything; only the DCIM import is protected (by `ADMIN_TOKEN`). A production version would sit behind Cloudflare Access with per-site roles.
 - Vendor RMAs are simulated. Next step: open RMAs through vendor APIs and pull tracking for the part.
-- SLA targets are per site and per stage. Next step: per-vendor contract SLAs (for example 4-hour onsite versus next business day) and a vendor scorecard built from the missed-SLA records.
+- SLA targets are per site and per stage, so the vendor scorecard rates every vendor against the same part delivery target. Next step: per-vendor contract SLAs (for example 4-hour onsite versus next business day), stored with each repair so the scorecard stays correct when contracts change.
+- Reports run on demand. Next step: a Cron Trigger that generates the weekly report every Monday and posts it to Slack or email with the Markdown attached.
+- Availability in reports comes from repair records. Device status changes outside the repair workflow (for example a DCIM edit) are not counted.
 - DCIM data comes from a mock export or the import endpoint. Next step: a scheduled sync from the dcTrack REST API (or NetBox), with repair status written back.
 - Voice input through Cloudflare Realtime for hands-busy work in the cage.
 - Decommission path: when a part is beyond economic repair, hand the asset to a decommission workflow with chain of custody and ITAD certificates.

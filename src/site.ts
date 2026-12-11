@@ -5,7 +5,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { DEMO_LAYOUT_VERSION, SEED_HISTORY, SEED_SPARES, seedAssets } from "./data";
 import { RACK_UNITS, importDcim } from "./dcim";
-import { answerFromFacts, extractIntent, type ChatTurn, type Intent } from "./llm";
+import { answerFromFacts, extractIntent, writeReportSummary, type ChatTurn, type Intent } from "./llm";
+import { adhocRange, buildReport, reportFacts, reportMarkdown, templateSummary, weeklyRange } from "./report";
 import { ROUTING_RULES, isCriticalAsset, route, warningTime, type Channel, type NotifyEvent, type Urgency } from "./notify";
 import {
   OPEN_STAGES,
@@ -110,7 +111,7 @@ export class SiteAgent extends DurableObject<Env> {
     ];
     for (const q of ddl) this.sql.exec(q);
     // Columns added after the first release; ignore the error if a column already exists.
-    for (const col of [`breached_stages TEXT DEFAULT ''`, `stage_started_at INTEGER`, `stage_sla_minutes INTEGER`, `warned_stage_at INTEGER`]) {
+    for (const col of [`breached_stages TEXT DEFAULT ''`, `stage_started_at INTEGER`, `stage_sla_minutes INTEGER`, `warned_stage_at INTEGER`, `part_received_at INTEGER`]) {
       try {
         this.sql.exec(`ALTER TABLE repairs ADD COLUMN ${col}`);
       } catch {
@@ -182,14 +183,16 @@ export class SiteAgent extends DurableObject<Env> {
       const closed = opened + Math.round(h.hours * 3_600_000);
       const rma = h.path === "rma" ? `${VENDOR_RMA_PREFIX[a.vendor] ?? "RMA"}-${40000 + n * 1373}` : null;
       this.sql.exec(
-        `INSERT INTO repairs (id, workflow_id, serial, hostname, symptom, part, stage, path, rma_number, rma_opened_at, sla_breached, breached_stages, attempts, opened_at, closed_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'resolved', ?, ?, ?, ?, ?, 1, ?, ?)`,
+        `INSERT INTO repairs (id, workflow_id, serial, hostname, symptom, part, stage, path, rma_number, rma_opened_at, part_received_at, sla_breached, breached_stages, attempts, opened_at, closed_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'resolved', ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
         id, `seed-${id}`, a.serial, a.hostname, h.symptom, h.part, h.path, rma, rma ? opened : null,
+        rma && h.partHours != null ? opened + Math.round(h.partHours * 3_600_000) : null,
         h.missedPartSla ? 1 : 0, h.missedPartSla ? "awaiting_part" : "", opened, closed,
       );
       this.logEvent(id, `Repair opened: ${h.symptom}`, opened);
       if (rma) this.logEvent(id, `Opened vendor RMA ${rma} with ${a.vendor}`, opened + 600_000);
       if (h.missedPartSla) this.logEvent(id, `Part delivery SLA breached on RMA ${rma}. Escalated to vendor account team.`, opened + 4 * 3_600_000);
+      if (rma && h.partHours != null) this.logEvent(id, "RMA part received on site", opened + Math.round(h.partHours * 3_600_000));
       this.logEvent(id, `Resolved; ${a.hostname} back in service`, closed);
     }
     return n;
@@ -549,6 +552,34 @@ export class SiteAgent extends DurableObject<Env> {
     await this.scheduleAlarm();
   }
 
+  // ---------- Reports ----------
+
+  /**
+   * The weekly business review (no options: the last 7 days) or an ad-hoc report for a date range.
+   * Code computes every number; the LLM writes the summary from those numbers and is checked against them.
+   */
+  async report(site: string, opts: { from?: unknown; to?: unknown } = {}) {
+    this.ensureSeeded(site);
+    const now = Date.now();
+    let range;
+    if (opts.from != null || opts.to != null) {
+      const parsed = adhocRange(opts.from, opts.to, now);
+      if (!parsed.ok) return { ok: false as const, error: parsed.error };
+      range = parsed.range;
+    } else {
+      range = weeklyRange(now);
+    }
+    const report = buildReport({ site: this.meta("site") ?? site.toUpperCase(), repairs: this.repairs(), assets: this.assets(), now, range });
+    const summary = await writeReportSummary(this.env.AI, reportFacts(report), templateSummary(report));
+    return {
+      ok: true as const,
+      report,
+      summary: summary.text,
+      summary_source: summary.source,
+      markdown: reportMarkdown(report, summary.text),
+    };
+  }
+
   // ---------- SLA settings ----------
 
   /** Updates SLA targets. New targets apply to stages that start after the change. */
@@ -795,6 +826,7 @@ export class SiteAgent extends DurableObject<Env> {
   }
 
   async wfPartReceived(site: string, repairId: string) {
+    this.sql.exec(`UPDATE repairs SET part_received_at = ? WHERE id = ?`, Date.now(), repairId);
     this.setStage(repairId, "awaiting_replacement");
     this.logEvent(repairId, "RMA part received on site");
     this.say(`${repairId}: RMA part is on site. Swap it, then tell me when it's replaced.`, "step");

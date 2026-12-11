@@ -20,7 +20,7 @@ const NOW = Date.parse("2026-12-10T12:00:00Z");
 function repair(over: Partial<Repair>): Repair {
   return {
     id: "R-0001", workflow_id: "wf", serial: "SN-X", hostname: "sea04-r12-u18", symptom: "", part: "psu",
-    stage: "awaiting_part", path: null, rma_number: null, rma_opened_at: null, sla_breached: 0, breached_stages: "",
+    stage: "awaiting_part", path: null, rma_number: null, rma_opened_at: null, part_received_at: null, sla_breached: 0, breached_stages: "",
     stage_started_at: null, stage_sla_minutes: null, warned_stage_at: null, attempts: 1, opened_at: NOW - 3_600_000, closed_at: null, ...over,
   };
 }

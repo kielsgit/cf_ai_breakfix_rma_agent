@@ -18,6 +18,7 @@
     </div>
     <div class="header-right">
       <span id="conn" class="conn off">connecting</span>
+      <button id="report-toggle" class="ghost" aria-expanded="false" aria-controls="report-panel">Reports</button>
       <button id="sla-toggle" class="ghost" aria-expanded="false" aria-controls="sla-panel">SLA settings</button>
       <button id="reset" class="ghost" title="Restore the mock site to its starting state">Reset demo</button>
     </div>
@@ -40,6 +41,23 @@
     </section>
 
     <section class="board">
+      <section id="report-panel" class="report-panel" hidden aria-label="Reports">
+        <div class="sla-head">
+          <h2>Reports</h2>
+          <span class="hint">Weekly business review and vendor scorecard. Code calculates every number; the AI writes the summary from them.</span>
+        </div>
+        <div class="report-controls">
+          <button type="button" id="report-weekly">Weekly report</button>
+          <span class="hint">Last 7 days, compared with the 7 days before.</span>
+          <form id="report-adhoc" class="report-adhoc">
+            <label>From <input type="date" id="report-from" required /></label>
+            <label>To <input type="date" id="report-to" required /></label>
+            <button type="submit" class="secondary">Run ad-hoc report</button>
+          </form>
+        </div>
+        <div id="report-status" class="report-status" role="status" aria-live="polite"></div>
+        <div id="report-out" class="report-out" hidden></div>
+      </section>
       <form id="sla-panel" class="sla-panel" hidden>
         <div class="sla-head">
           <h2>SLA targets</h2>

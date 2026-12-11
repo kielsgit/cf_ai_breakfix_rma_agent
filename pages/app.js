@@ -495,6 +495,162 @@ $("sla-panel").addEventListener("submit", (e) => {
   setSlaStatus("Saved. Applies to stages that start from now on.");
 });
 
+// ---------- Reports ----------
+
+let lastReport = null; // { markdown } of the report on screen, for the Copy button
+
+const RATING_LABEL = { good: "Good", watch: "Watch", poor: "Poor", "n/a": "No data" };
+const dur = (m) => (m == null ? "n/a" : m < 1 ? "under 1 min" : fmtMinutes(m));
+const pctText = (v) => (v == null ? "n/a" : `${v}%`);
+const day = (ts) => new Date(ts).toISOString().slice(0, 10);
+
+function setReportStatus(text, isError = false) {
+  const el = $("report-status");
+  el.textContent = text;
+  el.className = `report-status ${isError ? "err" : ""}`;
+}
+
+function openReportPanel(open) {
+  $("report-panel").hidden = !open;
+  $("report-toggle").setAttribute("aria-expanded", String(open));
+  if (open) {
+    if (!$("report-to").value) {
+      const today = new Date();
+      $("report-to").value = day(today.getTime());
+      $("report-from").value = day(today.getTime() - 29 * 86_400_000);
+    }
+    $("report-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+    $("report-weekly").focus({ preventScroll: true });
+  }
+}
+
+async function runReport(body) {
+  const buttons = [$("report-weekly"), $("report-adhoc").querySelector("button")];
+  buttons.forEach((b) => (b.disabled = true));
+  setReportStatus("Calculating the numbers and writing the summary…");
+  try {
+    const res = await fetch(`${API}/api/sites/${SITE}/report`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || `The report failed (HTTP ${res.status}).`);
+    renderReport(data);
+    setReportStatus("");
+  } catch (err) {
+    setReportStatus(String(err.message || err), true);
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+  }
+}
+
+function deltaNote(prev) {
+  return `previous: ${prev}`;
+}
+
+function renderReport({ report: r, summary, summary_source, markdown }) {
+  lastReport = { markdown };
+  const p = r.period;
+  const q = r.previous;
+  const tiles = [
+    ["Availability", pctText(p.availability_pct), deltaNote(pctText(q.availability_pct)), p.availability_pct != null && p.availability_pct < 99.9],
+    ["Repairs opened", p.repairs_opened, `${p.repairs_resolved} resolved, ${p.repairs_still_open} open · ${deltaNote(q.repairs_opened)}`, false],
+    ["Mean time to repair", dur(p.mttr_min), `median ${dur(p.median_ttr_min)} · ${deltaNote(dur(q.mttr_min))}`, false],
+    ["Part delivery on time", pctText(p.rma_on_time_pct), `${p.rmas_opened} RMAs · ${deltaNote(pctText(q.rma_on_time_pct))}`, p.rma_on_time_pct != null && p.rma_on_time_pct < 70],
+    ["SLA breaches", p.repairs_with_sla_breach, `of ${p.repairs_opened} repairs · ${deltaNote(q.repairs_with_sla_breach)}`, p.repairs_with_sla_breach > 0],
+  ];
+  const maxPart = Math.max(1, ...r.by_part.map((x) => x.repairs));
+  const partRows = r.by_part.length
+    ? r.by_part
+        .map(
+          (x) => `<tr><td>${esc(x.part.toUpperCase())}</td>
+            <td class="num">${x.repairs}</td>
+            <td><span class="bar"><i style="width:${Math.round((x.repairs / maxPart) * 100)}%"></i></span> ${x.share_pct}%</td>
+            <td class="num">${x.rma}</td><td class="num">${x.spare}</td><td class="num">${dur(x.mttr_min)}</td></tr>`,
+        )
+        .join("")
+    : `<tr><td colspan="6" class="hint">No repairs in this period.</td></tr>`;
+  const slaRows = r.sla
+    .map(
+      (s) => `<tr><td>${esc(s.label)}</td><td>${esc(s.owner)}</td><td class="num">${s.in_scope}</td>
+        <td class="num ${s.breaches ? "bad" : ""}">${s.breaches}</td><td class="num">${pctText(s.breach_pct)}</td></tr>`,
+    )
+    .join("");
+  const vendorRows = r.vendors
+    .map(
+      (v) => `<tr class="${v.repairs ? "" : "idle"}"><td><b>${esc(v.vendor)}</b></td>
+        <td class="num">${v.repairs}</td><td class="num">${v.repairs_per_100_devices ?? "n/a"}</td>
+        <td class="num">${v.rmas}</td><td class="num">${v.rmas_on_time}</td><td class="num ${v.rmas_late ? "bad" : ""}">${v.rmas_late}</td>
+        <td class="num">${pctText(v.on_time_pct)}</td><td class="num">${dur(v.avg_part_delivery_min)}</td><td class="num">${dur(v.mttr_min)}</td>
+        <td><span class="rating ${v.rating === "n/a" ? "na" : v.rating}">${RATING_LABEL[v.rating]}</span></td></tr>`,
+    )
+    .join("");
+  const repairRows = r.repairs.length
+    ? r.repairs
+        .map(
+          (x) => `<tr><td>${esc(x.id)}</td><td>${esc(x.hostname)}</td><td>${esc(x.part.toUpperCase())}</td><td>${esc(x.vendor)}</td>
+            <td>${x.path ? esc(x.path) : "n/a"}</td><td>${esc(pretty(x.stage))}</td><td class="num">${dur(x.time_to_repair_min)}</td>
+            <td>${x.breached.length ? x.breached.map((b) => `<span class="tag missed">${esc(SLA_SHORT[b] || b)}</span>`).join(" ") : "none"}</td></tr>`,
+        )
+        .join("")
+    : `<tr><td colspan="8" class="hint">No repairs in this period.</td></tr>`;
+  const source =
+    summary_source === "llm"
+      ? "Summary written by Workers AI from the numbers below; every number in it was checked against them."
+      : "Summary written in code: the AI was unavailable, or its text contained a number that isn't in the data, so it was not used.";
+
+  $("report-out").hidden = false;
+  $("report-out").innerHTML = `
+    <div class="report-head">
+      <div>
+        <h3>${esc(r.site)} ${r.range.kind === "weekly" ? "weekly business review" : "ad-hoc report"}</h3>
+        <div class="hint">${esc(r.range.label)} · compared with ${day(r.previous_range.from)} to ${day(r.previous_range.to)} · generated ${dateTime(r.generated_at)}</div>
+      </div>
+      <div class="report-actions">
+        <button type="button" id="report-copy" class="secondary small">Copy as Markdown</button>
+        <button type="button" id="report-print" class="secondary small">Print or save as PDF</button>
+      </div>
+    </div>
+    <p class="report-summary">${esc(summary)}</p>
+    <p class="hint report-source">${esc(source)}</p>
+    <div class="metrics report-tiles">${tiles
+      .map(([label, value, note, bad]) => `<div class="metric ${bad ? "bad" : ""}"><div class="label">${label}</div><div class="value">${esc(value)}</div><div class="note">${esc(note)}</div></div>`)
+      .join("")}</div>
+    <h4>Repairs by part</h4>
+    <div class="table-scroll"><table class="rtable"><tr><th>Part</th><th class="num">Repairs</th><th>Share</th><th class="num">RMA</th><th class="num">Spare</th><th class="num">MTTR</th></tr>${partRows}</table></div>
+    <h4>SLA performance</h4>
+    <div class="table-scroll"><table class="rtable"><tr><th>SLA</th><th>Owner</th><th class="num">Repairs reaching it</th><th class="num">Breaches</th><th class="num">Breach rate</th></tr>${slaRows}</table></div>
+    <h4>Vendor scorecard</h4>
+    <div class="table-scroll"><table class="rtable"><tr><th>Vendor</th><th class="num">Repairs</th><th class="num">Per 100 devices</th><th class="num">RMAs</th><th class="num">On time</th><th class="num">Late</th><th class="num">On-time rate</th><th class="num">Avg part delivery</th><th class="num">MTTR</th><th>Rating</th></tr>${vendorRows}</table></div>
+    <h4>Repairs in this period</h4>
+    <div class="table-scroll"><table class="rtable"><tr><th>Repair</th><th>Device</th><th>Part</th><th>Vendor</th><th>Path</th><th>Status</th><th class="num">Time to repair</th><th>SLA breaches</th></tr>${repairRows}</table></div>
+    ${r.repairs_truncated ? `<p class="hint">${r.repairs_truncated} more repairs not shown.</p>` : ""}
+    <details class="rules"><summary>How the numbers are calculated</summary><ul>${r.method.map((m) => `<li>${esc(m)}</li>`).join("")}</ul></details>`;
+}
+
+$("report-toggle").addEventListener("click", () => openReportPanel($("report-panel").hidden));
+$("report-weekly").addEventListener("click", () => runReport({}));
+$("report-adhoc").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const from = $("report-from").value;
+  const to = $("report-to").value;
+  if (from > to) return setReportStatus("The end date is before the start date.", true);
+  runReport({ from, to });
+});
+$("report-out").addEventListener("click", async (e) => {
+  if (e.target.closest("#report-print")) return window.print();
+  const copy = e.target.closest("#report-copy");
+  if (!copy || !lastReport) return;
+  try {
+    await navigator.clipboard.writeText(lastReport.markdown);
+    copy.textContent = "Copied";
+  } catch {
+    copy.textContent = "Copy failed";
+  }
+  setTimeout(() => (copy.textContent = "Copy as Markdown"), 2000);
+});
+
 // ---------- Notifications ----------
 
 const URGENCY_LABEL = { info: "Info", act_soon: "Act soon", escalation: "Escalation", urgent: "Urgent" };

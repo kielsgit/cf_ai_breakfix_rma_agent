@@ -64,11 +64,13 @@ The application's own runtime prompts to Llama 3.3 (the system prompts the agent
 
 ## Runtime prompts used by the agent
 
-Both live in `src/llm.ts`.
+All three live in `src/llm.ts`.
 
 **Intent extraction** (system prompt, Llama 3.3, JSON schema mode, temperature 0): tells the model it is the break-fix assistant for the site, asks it to classify the engineer's latest message as `report_failure`, `step_update`, `status_question`, or `other`, extract the server (hostname, rack and U, or serial), symptom, suspected part, workflow step, and repair ID, and to never invent repair numbers, counts, or statuses. The list of open repairs is included so the model can match updates to the right repair.
 
 **Status answers** (system prompt, temperature 0.2): "You answer questions from data center engineers. Use ONLY the facts provided. Do not invent or recalculate numbers. Answer in 1-3 short sentences." The facts are computed by the Durable Object before the call.
+
+**Report summary** (system prompt, temperature 0.2, `writeReportSummary`): asks for one paragraph of 4 to 6 plain sentences for a weekly business review, using ONLY the facts provided, copying every number exactly as written (no rounding, unit conversion, or arithmetic), not guessing causes, naming any vendor rated poor or watch, and ending with one follow-up based only on the facts. The facts are computed in `src/report.ts`. The reply is rejected, and a summary written in code is used, if it contains any number that is not in the facts.
 
 ---
 
@@ -229,3 +231,15 @@ Between the build and the next change, I asked the AI for help deploying, in a s
 > Create a short demo GIF at the top of the README
 
 **Result:** The AI scripted a walkthrough in a headless browser against a local build: an engineer reports a PSU failure in chat, the workflow opens a Dell RMA with an SLA countdown, **Locate in rack** finds the server among 20 cabinets, the repair moves through part arrived, replaced, and validated, then the view highlights network devices across the site and relabels devices by Model and IP. A caption at the top explains each step. It recorded the session as video and converted it to a 25-second, 800-pixel GIF with ffmpeg (about 4 MB, down from 11.6 MB on the first pass), placed it at the top of the README, and removed the outdated 4-cabinet screenshot. Reviewing frames caught three things, all fixed: the caption covering the Send button, the mouse pointer leaving a hover outline on the wrong server, and a finished repair reading "Time to repair: 0 min" (now "under 1 min", with a unit test).
+
+## 20. Weekly business review and vendor scorecard
+
+> I'm looking to add reporting to to cf_ai_breakfix_rma_agent. Weekly business review and vendor scorecard. Weekly business reviews and vendor scorecards. One button would produce a weekly report: availability, time to repair, repairs by part, and SLA performance by vendor. Code calculates the numbers and the AI writes the summary. Add an option to pull an ad-hoc report.
+
+**Result:** The AI read the existing metrics, state, and LLM code, then added reporting without changing how repairs run:
+
+1. **Calculations** (`src/report.ts`, no Cloudflare imports): the weekly range (last 7 days) and an ad-hoc range from two validated UTC dates; availability weighted by time (outages merged per device, clipped to the period, escalated repairs counted as out until the period ends); time to repair (mean and median); repairs by part; SLA breaches per stage against the repairs that reached it; and a vendor scorecard (repairs per vendor and per 100 devices, RMAs on time and late, average part delivery, MTTR, rating). Each report is compared with the period of the same length before it.
+2. **Summary guard**: the model gets only the computed facts and writes the paragraph; `ungroundedNumbers` rejects any number that is not in the facts, and a summary written in code replaces it (also when Workers AI is down), so a report always comes back and says which kind of summary it has.
+3. **Data**: repairs now record when the RMA part arrived (`part_received_at`), set when the engineer reports it; repairs closed before that existed count as delivered if they moved past the part stage. The seeded history grew from six to ten repairs, five of them in the last 7 days across Dell, NVIDIA, and Supermicro, so the weekly report has content on first load.
+4. **API and UI**: `POST /api/sites/:site/report` (no body is the weekly report; `from` and `to` make it ad-hoc). A **Reports** panel with a **Weekly report** button, date inputs for an ad-hoc report, the summary, five headline tiles, tables for parts, SLAs, the vendor scorecard, and the repairs behind it, plus **Copy as Markdown** and **Print or save as PDF**.
+5. **Checks**: 28 new unit tests (ranges, time-weighted availability and its edge cases, vendor rating thresholds, the summary guard with a fake model that invents a number, Markdown output); a TypeScript check; the report API against `wrangler dev` (weekly, ad-hoc, four invalid requests, wrong method) with the numbers recomputed by hand; a full repair run through chat that then appears in the report; and a headless browser run of the panel at desktop and phone width, with print emulation, with no console errors. Workers AI is not reachable from the build environment, so the model-written summary was tested with a fake model, and the code-written fallback ran live.
