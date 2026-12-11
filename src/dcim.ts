@@ -85,6 +85,10 @@ export function importDcim(items: unknown, site: string, rackUnits: number = RAC
     const missing = required.filter(([, v]) => !v).map(([k]) => k);
     if (missing.length) errors.push(`${label}: missing ${missing.join(", ")}.`);
     if (!kind) errors.push(`${label}: Class "${classText}" should be one of ${DCIM_CLASSES.join(", ")}.`);
+    const cabinetSite = cabinet.match(/^([A-Za-z]{3}\d{2})-/)?.[1];
+    if (cabinetSite && cabinetSite.toUpperCase() !== site.toUpperCase()) {
+      errors.push(`${label}: cabinet "${cabinet}" belongs to ${cabinetSite.toUpperCase()}, but this import is for ${site.toUpperCase()}.`);
+    }
     if (cabinet && rack == null) errors.push(`${label}: cabinet "${cabinet}" should end in R<number>, for example ${site.toUpperCase()}-R12.`);
     if (u == null || u < 1 || u > rackUnits) errors.push(`${label}: U Position must be a whole number from 1 to ${rackUnits}.`);
     if (height == null || height < 1 || height > rackUnits) errors.push(`${label}: RU Height must be a whole number from 1 to ${rackUnits}.`);

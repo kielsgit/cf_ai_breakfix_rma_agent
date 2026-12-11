@@ -740,7 +740,7 @@ export class SiteAgent extends DurableObject<Env> {
 
   private describePending(p: PendingIntent): string {
     const weekly = p.weekly ? `the weekly report ${describeSchedule(p.day, p.hour, p.tz).replace(/^(\w+)s at/, "every $1 at")}` : "";
-    const once = p.send_now ? "one copy of the current weekly report" : "";
+    const once = p.send_now ? "one copy of the current report (last 7 days)" : "";
     return [weekly, once].filter(Boolean).join(", plus ");
   }
 
@@ -816,7 +816,7 @@ export class SiteAgent extends DurableObject<Env> {
     }
     this.sql.exec(`UPDATE email_recipients SET pending = ?, confirmation_sent_at = ? WHERE id = ?`, JSON.stringify(pending), now, rec.id);
     const msg = confirmationEmail({
-      site: site.toUpperCase(), recipient: email, what: this.describePending(pending),
+      site: site.toUpperCase(), recipient: email, what: this.describePending(pending), weekly: pending.weekly,
       confirmUrl: `${this.apiBase()}/api/sites/${site.toUpperCase()}/email-reports/confirm?token=${rec.token}`,
     });
     try {

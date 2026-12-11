@@ -103,4 +103,10 @@ describe("import limits", () => {
     expect(importDcim(many, "SEA04").errors[0]).toContain(`limit is ${MAX_ITEMS}`);
     expect(importDcim([item({ "Model": "x".repeat(200) })], "SEA04").errors[0]).toContain("longer than 120 characters");
   });
+
+  it("refuses a device whose cabinet belongs to another site", () => {
+    const r = importDcim([item({ "Cabinet": "SJC01-R12" })], "SEA04");
+    expect(r.errors[0]).toContain("belongs to SJC01");
+    expect(importDcim([item({ "Cabinet": "sea04-R12" })], "SEA04").errors).toEqual([]); // case doesn't matter
+  });
 });

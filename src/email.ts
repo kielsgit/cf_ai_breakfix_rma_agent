@@ -137,17 +137,28 @@ export function reportEmail(r: Report, summary: string, opts: ReportEmailOptions
   return { subject, text: reportMarkdown(r, summary) + footerText, html };
 }
 
-/** The email that asks a person to confirm before anything is sent to them. */
-export function confirmationEmail(opts: { site: string; recipient: string; confirmUrl: string; what: string }): Message {
-  const subject = `Confirm weekly reports for ${opts.site}`;
+/**
+ * The email that asks a person to confirm before anything is sent to them. A weekly schedule gets its own wording;
+ * a one-off copy (no schedule) asks only to confirm the address for report emails, and says no schedule is set up.
+ */
+export function confirmationEmail(opts: { site: string; recipient: string; confirmUrl: string; what: string; weekly?: boolean }): Message {
+  const weekly = opts.weekly !== false; // default keeps the weekly wording
+  const subject = weekly ? `Confirm weekly reports for ${opts.site}` : `Confirm your ${opts.site} report request`;
+  const intro = weekly
+    ? `Someone asked to send the ${opts.site} break-fix report to ${opts.recipient}: ${opts.what}.`
+    : `Someone asked to send the ${opts.site} break-fix report to ${opts.recipient}: ${opts.what}. This is a one-time request; no weekly schedule is set up.`;
+  const action = weekly
+    ? "To confirm, open this link:"
+    : "To confirm this address and receive the report, open this link:";
   const text =
-    `Someone asked to send the ${opts.site} break-fix report to ${opts.recipient}: ${opts.what}.\n\n` +
-    `To confirm, open this link:\n${opts.confirmUrl}\n\n` +
+    `${intro}\n\n` +
+    `${action}\n${opts.confirmUrl}\n\n` +
     `If you didn't ask for this, ignore this email. Nothing is sent to you unless you confirm.\n`;
   const html =
     `<div style="font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#1d2433;max-width:520px;margin:0 auto;padding:16px">` +
-    `<h2 style="margin:0 0 8px">Confirm weekly reports for ${esc(opts.site)}</h2>` +
-    `<p style="line-height:1.5">Someone asked to send the ${esc(opts.site)} break-fix report to <b>${esc(opts.recipient)}</b>: ${esc(opts.what)}.</p>` +
+    `<h2 style="margin:0 0 8px">${esc(subject)}</h2>` +
+    `<p style="line-height:1.5">Someone asked to send the ${esc(opts.site)} break-fix report to <b>${esc(opts.recipient)}</b>: ${esc(opts.what)}.` +
+    `${weekly ? "" : " This is a one-time request; no weekly schedule is set up."}</p>` +
     `<p><a href="${esc(opts.confirmUrl)}" style="display:inline-block;background:#f38020;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none;font-weight:600">Confirm</a></p>` +
     `<p style="color:#667085;font-size:12px">If you didn't ask for this, ignore this email. Nothing is sent to you unless you confirm.</p></div>`;
   return { subject, text, html };

@@ -81,6 +81,15 @@ describe("confirmation email", () => {
     expect(m.html).toContain("every Monday at 8:00 AM");
     expect(m.text).toContain("ignore this email");
   });
+
+  it("a one-off request is not worded as a weekly subscription", () => {
+    const m = confirmationEmail({ site: "SFO02", recipient: "k@example.com", confirmUrl: "https://w.example/c?token=t", what: "one copy of the current report (last 7 days)", weekly: false });
+    expect(m.subject).toBe("Confirm your SFO02 report request");
+    expect(m.subject).not.toContain("weekly");
+    expect(m.text).toContain("one-time request");
+    expect(m.html).toContain("no weekly schedule is set up");
+    expect(m.text).toContain("https://w.example/c?token=t");
+  });
 });
 
 describe("transport", () => {

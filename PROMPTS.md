@@ -297,3 +297,21 @@ Between the build and the next change, I asked the AI for help deploying, in a s
 > When viewing the rack elevations, some labels are too long to see the full label. If the full label is not seen in the rack elevation view, implement a feature to show the full label when hovering over the asset in the rack elevation.
 
 **Result:** Devices already had the browser's own tooltip, which is slow to appear and easy to miss. The page now checks whether a device's label (or the model line under it) is actually cut off, and if so shows it in full at once in a tooltip beside the device, with the device's details. It flips to stay on screen, works with keyboard focus, and hides on mouse-out, scroll, click, Escape, or a live update. Labels that fit keep the browser's own tooltip, and the two are never shown together. Checked in a headless browser: with the Name label 33 devices were cut off and with Model 200; a cut-off KVM label showed in full with its details; a label that fits showed no custom tooltip; the browser's tooltip came back after mouse-out; focus and Escape worked; and a live update caused no console errors.
+
+## 27. Full regression test, with fixes
+
+> Test all features and provide results and fixes as needed.
+
+**Result:** The AI ran every feature against a local `wrangler dev` (rule-based chat, simulated email delivery) and a headless browser, on all three sites. About 230 checks covered the repair workflow on the RMA and spare paths, GPU and network failures, SLA breach and escalation, chat edge cases, DCIM import validation, reports and the ad-hoc range, all CSV/TSV exports, email sign-up and the Admin API (validation, rate limits, edit, send, remove, duplicates, public sign-up switch, fail-closed on a deployed host name, email list surviving Reset), CORS, and the full browser UI including the hover tooltip, export row, Admin page, print view, and phone width. `tsc` is clean, 129 unit tests pass, and a `wrangler deploy --dry-run` succeeds.
+
+**Two real defects found and fixed:**
+1. **DCIM import accepted a cabinet from another site.** A device in cabinet `SEA04-R03` imported into SJC01 was silently placed in SJC01's rack 3. The importer now refuses it ("belongs to SEA04"); a unit test covers it, including that case does not matter.
+2. **Phone layout scrolled sideways.** At 390 px the header buttons ran past the screen (491 px wide), and at 320 px the metric tiles, routing table, and chat panel did too. The header now wraps, the page grid can shrink, metrics stack two across, and the routing table scrolls inside itself; the page now fits at 390, 360, and 320 px.
+
+The other failures along the way were mistakes in the test scripts, not in the app (an expected state that the spare path correctly skips, an import attempted while repairs were open, a nonexistent hostname, and clicking a form instead of its button).
+
+## 28. Separate confirmation email for one-off report requests
+
+> When I added my email to send a report without weekly reporting not set, this is what was in the email I received. Subject: Confirm weekly reports for SFO02 ... I had not selected the weekly report so an email received for a report to be sent without the weekly report option needs to be an email asking the user to confirm the request, but would need to be a confirmation request for all notifications, not the same email received when the email was set to receive weekly reports.
+
+**Result:** The confirmation email always said "Confirm weekly reports", even for a single copy. It now depends on what was asked. A one-off request gets the subject "Confirm your SFO02 report request" and says it is a one-time request with no weekly schedule set up; a weekly schedule (with or without a copy now) keeps the weekly wording. The one-off description also now reads "one copy of the current report (last 7 days)". A new unit test checks the one-off subject and body (130 tests pass, `tsc` clean).
