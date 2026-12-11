@@ -92,3 +92,12 @@ describe("seed repair history", () => {
     expect(new Set(devices.map((d) => d!.kind))).toEqual(new Set(["gpu", "network", "storage", "compute", "management"]));
   });
 });
+
+describe("import limits", () => {
+  it("rejects oversized exports and overlong fields", async () => {
+    const { MAX_ITEMS } = await import("../src/dcim");
+    const many = Array.from({ length: MAX_ITEMS + 1 }, (_, i) => item({ "Name": `N${i}`, "Serial Number": `SN-${i}`, "Hostname": `h${i}` }));
+    expect(importDcim(many, "SEA04").errors[0]).toContain(`limit is ${MAX_ITEMS}`);
+    expect(importDcim([item({ "Model": "x".repeat(200) })], "SEA04").errors[0]).toContain("longer than 120 characters");
+  });
+});

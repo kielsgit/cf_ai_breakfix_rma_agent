@@ -196,3 +196,19 @@ Between the build and the next change, I asked the AI for help deploying, in a s
 > Update the "Recently closed" examples to examples that coincide with current rack elevations
 
 **Result:** The AI found two causes: live sites kept repair history from the old layout when the racks changed, and the seed history covered only three devices. It wrote six closed repairs, one per kind of device in the hybrid pod: a DGX H100 GPU on an NVIDIA RMA where the vendor missed its delivery SLA, an InfiniBand leaf optic, an NVMe drive in a storage server, a DIMM in a CPU server, a fan in a Supermicro GPU server, and a head node power supply on a Dell RMA. Live sites with no open repair now replace their history with this set when they upgrade (SLA settings, spares, and chat stay). Each closed repair now shows the device's DCIM Name and class color, the symptom, make and model, spare or RMA number, time to repair, and any missed SLA. A new unit test checks that every history entry points at a real device in the current layout and that the entries span the device classes; it caught that the first draft used the management switch (a Network device) for the management example, so that entry moved to a head node. The browser check caught nested boxes inheriting the card style, which was fixed, and an upgrade test confirmed old and test history is replaced while SLA settings are kept.
+
+## 17. Quality pass
+
+> Check for errors and faulty featuers
+
+**Result:** The AI ran the static checks (TypeScript, 45 unit tests, a `wrangler deploy --dry-run` confirming all five bindings), reviewed the code, and probed suspect areas. It found and fixed seven issues:
+
+1. **Model names read as rack numbers**: in "the R760 in rack 12 U6", the fallback parser read R760 as rack 760. Racks now come only from "rack 12" or a cabinet name such as SEA04-R12.
+2. **Errors could hang the chat**: an error while handling a message or a step button left "Thinking…" up forever or a button disabled. Both paths now always answer in plain words.
+3. **A repair whose workflow failed to start** stayed open with nothing driving it; it is now cancelled with the reason.
+4. **Stalled workflows**: after an escalation with no update for 7 days, or a step that kept failing, the workflow ended but its repair stayed open. The workflow now closes the repair as escalated and records why.
+5. **Unprotected DCIM import**: anyone could replace the public demo's racks or send huge payloads. Imports now accept up to 500 items and 120 characters per field, and require an `ADMIN_TOKEN` Worker secret when one is set.
+6. **"Which part?" never expired**: an unrelated message hours later could open a repair on the old server. The question now expires after 15 minutes.
+7. **"Thinking…" disappeared** when another repair's update re-rendered the chat, and **model replies had no length cap**; both fixed.
+
+**Checks:** 47 unit tests (2 new for these fixes); a 29-check end-to-end regression of every feature against `wrangler dev`, including the SLA warning and breach, validation retry and escalation, page auto-resolve, and DCIM import with and without the token; and a 26-check browser regression at desktop and phone widths with no console errors. All passed.

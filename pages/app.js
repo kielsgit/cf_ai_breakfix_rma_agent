@@ -9,6 +9,7 @@ let ws = null;
 let state = null;
 let clockOffset = 0; // server time minus browser time, for SLA countdowns
 let retry = 0;
+let thinking = false; // waiting on the agent's reply to a chat message
 
 const SLA_STAGES = [
   ["awaiting_part", "Vendor RMA part delivery", "Part delivery", "From RMA opened to part on site. Breach escalates to the vendor account team."],
@@ -51,7 +52,9 @@ function connect() {
     } else if (msg.type === "message") {
       removeThinking();
       appendMessage(msg.message);
-      if (msg.message.role === "user") showThinking();
+      if (msg.message.role === "user") thinking = true;
+      else if (msg.message.kind === "chat") thinking = false; // the reply arrived
+      if (thinking) showThinking();
     }
   };
 }
@@ -72,6 +75,7 @@ function appendMessage(m) {
 }
 
 function showThinking() {
+  if ($("thinking")) return;
   const div = document.createElement("div");
   div.className = "msg assistant thinking";
   div.id = "thinking";
@@ -97,6 +101,8 @@ function renderMessages() {
     });
   }
   state.messages.forEach(appendMessage);
+  // A state update from another repair re-renders the chat; keep the indicator if a reply is still due.
+  if (thinking) showThinking();
 }
 
 // ---------- Dashboard ----------

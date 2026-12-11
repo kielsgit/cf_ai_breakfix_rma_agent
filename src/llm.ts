@@ -79,7 +79,7 @@ function asIntent(raw: Record<string, unknown>): Intent {
     suspected_part: isPartType(raw.suspected_part) ? raw.suspected_part : null,
     step_event: isStepEvent(raw.step_event) ? raw.step_event : null,
     repair_id: str(raw.repair_id)?.toUpperCase() ?? null,
-    reply: str(raw.reply),
+    reply: str(raw.reply)?.slice(0, 400) ?? null, // the model's own words are shown to users, so keep them short
     source: "llm",
   };
 }
@@ -188,7 +188,7 @@ export async function answerFromFacts(ai: Ai, question: string, facts: string): 
       temperature: 0.2,
       max_tokens: 200,
     })) as { response?: unknown };
-    if (typeof result.response === "string" && result.response.trim()) return result.response.trim();
+    if (typeof result.response === "string" && result.response.trim()) return result.response.trim().slice(0, 800);
   } catch (err) {
     console.warn("Workers AI answer failed, returning facts directly:", String(err));
   }

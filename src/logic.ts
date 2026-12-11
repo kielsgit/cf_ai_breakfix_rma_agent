@@ -176,7 +176,8 @@ export function parseAssetRef(text: string): AssetRef {
   if (name) ref.name = name[1].toUpperCase();
   const ip = text.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
   if (ip) ref.ip = ip[1];
-  const rack = text.match(/\b(?:rack|r)\s*-?\s*(\d{1,3})\b/i);
+  // "rack 12", "rack #12", or a cabinet like SEA04-R12. A bare "R760" is a server model, not a rack.
+  const rack = text.match(/\brack\s*#?\s*(\d{1,3})\b/i) ?? text.match(/\b[a-z]{3}\d{2}-r(\d{1,3})\b/i);
   const u = text.match(/\bu\s*-?\s*(\d{1,2})\b/i);
   if (rack) ref.rack = Number(rack[1]);
   if (u) ref.u = Number(u[1]);

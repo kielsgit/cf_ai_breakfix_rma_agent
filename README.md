@@ -90,8 +90,12 @@ Device classes (DCIM **Class**): GPU Server, Server, Storage, Network, Managemen
 - **Engineers can name a device any way the DCIM knows it**: hostname, serial, Name (`SEA04-R12-CMP09`, `SEA04-R13-IBSPINE01`), management IP (`10.40.12.18`), or cabinet and U.
 - **Imports are validated before anything changes**: required fields, U Position and RU Height within 1 to 48, nothing running past the top of a 48 RU rack, no overlapping devices in a cabinet, no duplicate Names, serials, or hostnames, valid IPv4 addresses and dates. Any error rejects the whole import, and imports are refused while repairs are open so no repair loses its record.
 
+Replacing a site's records is an admin action. Set an admin token as a Worker secret, and the import then requires it (without one, the endpoint is open, which is fine for local development only). Imports are limited to 500 items and 120 characters per field.
+
 ```bash
+npx wrangler secret put ADMIN_TOKEN
 curl -X POST https://<your-worker>/api/sites/SEA04/dcim \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"source":"dcTrack export 2026-12-10","items":[{"Name":"SEA04-R12-CMP01","Class":"Server","Serial Number":"SN-SEA040001","IP Address":"10.40.12.2","Hostname":"sea04-r12-u2","Cabinet":"SEA04-R12","U Position":2,"RU Height":2,"Make":"Dell","Model":"PowerEdge R760","Warranty End":"2026-06-30"}]}'
 ```
@@ -180,7 +184,7 @@ npm test          # Vitest: DCIM import validation, asset matching, intent check
 npm run typecheck
 ```
 
-The full flow (RMA path with an SLA breach, a failed then passed validation, the spare path, a missing-part follow-up, an ambiguous update, a status question, and an unknown server) was exercised end to end against `wrangler dev`.
+End-to-end regression against `wrangler dev` (29 checks): every demo prompt, chat and button repair steps, a failed then passed validation, two failures escalating with a page, SLA warnings and breaches, page auto-resolve, a missing-part follow-up, an ambiguous update, unknown servers, model names that look like rack numbers, and DCIM imports (unauthorized, refused with open repairs, overlapping, valid). A browser regression (26 checks) covers the interface at desktop and phone widths with no console errors. Failure paths are handled: a chat or step error always gets a plain answer instead of a hung "Thinking…", a repair whose workflow can't start is cancelled, and a workflow that stops (for example, no update for 7 days after an escalation) closes its repair as escalated with the reason.
 
 ## Project layout
 
@@ -200,7 +204,7 @@ PROMPTS.md       AI-assisted development prompt history
 
 ## Limitations and next steps
 
-- No authentication. A production version would sit behind Cloudflare Access with per-site roles.
+- The chat, SLA settings, and Reset demo are open to anyone with the link, so reviewers can try everything; only the DCIM import is protected (by `ADMIN_TOKEN`). A production version would sit behind Cloudflare Access with per-site roles.
 - Vendor RMAs are simulated. Next step: open RMAs through vendor APIs and pull tracking for the part.
 - SLA targets are per site and per stage. Next step: per-vendor contract SLAs (for example 4-hour onsite versus next business day) and a vendor scorecard built from the missed-SLA records.
 - DCIM data comes from a mock export or the import endpoint. Next step: a scheduled sync from the dcTrack REST API (or NetBox), with repair status written back.

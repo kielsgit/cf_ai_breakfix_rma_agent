@@ -12,6 +12,20 @@ export class RepairWorkflow extends WorkflowEntrypoint<Env, RepairParams> {
   async run(event: Readonly<WorkflowEvent<RepairParams>>, step: WorkflowStep) {
     const { site, repairId } = event.payload;
     const siteAgent = () => this.env.SITE.get(this.env.SITE.idFromName(site)) as unknown as DurableObjectStub<SiteAgent>;
+    try {
+      return await this.repair(site, repairId, step, siteAgent);
+    } catch (err) {
+      // No update for 7 days after an escalation, or a step that kept failing: close the repair as
+      // escalated with the reason, instead of leaving it open in the UI with nothing driving it.
+      const reason = /timeout|timed out/i.test(String(err))
+        ? "No update for 7 days after escalation. Closed as escalated; reopen it when work resumes."
+        : `Workflow stopped: ${String(err).slice(0, 160)}. Closed as escalated.`;
+      await step.do("close repair: workflow stopped", async () => siteAgent().wfClose(site, repairId, "escalated", reason));
+      return { repairId, outcome: "escalated", reason };
+    }
+  }
+
+  private async repair(site: string, repairId: string, step: WorkflowStep, siteAgent: () => DurableObjectStub<SiteAgent>) {
 
     /**
      * Waits for an engineer's event within the SLA set for this stage (captured when the stage began).

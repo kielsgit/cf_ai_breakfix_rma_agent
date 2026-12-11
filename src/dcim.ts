@@ -26,6 +26,10 @@ export interface DcimImport {
   errors: string[];
 }
 
+/** Limits that keep a bad or hostile import from flooding a site. */
+export const MAX_ITEMS = 500;
+export const MAX_FIELD_LENGTH = 120;
+
 const int = (v: unknown): number | null => {
   const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
   return typeof n === "number" && Number.isInteger(n) ? n : null;
@@ -48,6 +52,7 @@ const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 export function importDcim(items: unknown, site: string): DcimImport {
   const errors: string[] = [];
   if (!Array.isArray(items) || items.length === 0) return { assets: [], errors: ["The export must be a non-empty list of items."] };
+  if (items.length > MAX_ITEMS) return { assets: [], errors: [`The export has ${items.length} items; the limit is ${MAX_ITEMS} per site.`] };
   const assets: Asset[] = [];
   const seen = { serial: new Set<string>(), hostname: new Set<string>(), name: new Set<string>() };
   const occupied = new Map<string, string>(); // "rack:ru" -> item name
@@ -71,6 +76,9 @@ export function importDcim(items: unknown, site: string): DcimImport {
 
     const required: [string, string][] = [["Name", name], ["Serial Number", serial], ["Cabinet", cabinet], ["Make", make], ["Model", model]];
     if (kind !== "passive") required.push(["Hostname", hostname]); // patch panels have no hostname
+    const tooLong = ([["Name", name], ["Serial Number", serial], ["Hostname", hostname], ["Cabinet", cabinet], ["Make", make], ["Model", model]] as const)
+      .filter(([, v]) => v.length > MAX_FIELD_LENGTH).map(([k]) => k);
+    if (tooLong.length) errors.push(`${label.slice(0, 40)}: ${tooLong.join(", ")} longer than ${MAX_FIELD_LENGTH} characters.`);
     const missing = required.filter(([, v]) => !v).map(([k]) => k);
     if (missing.length) errors.push(`${label}: missing ${missing.join(", ")}.`);
     if (!kind) errors.push(`${label}: Class "${classText}" should be one of ${DCIM_CLASSES.join(", ")}.`);

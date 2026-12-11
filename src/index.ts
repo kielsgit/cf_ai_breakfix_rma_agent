@@ -7,7 +7,7 @@ export { RepairWorkflow } from "./workflow";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
 
 const json = (body: unknown, status = 200) =>
@@ -51,6 +51,11 @@ export default {
       }
       case "dcim": {
         if (request.method !== "POST") return json({ error: "POST required" }, 405);
+        // Replacing a site's DCIM records is an admin action. Set ADMIN_TOKEN (a Worker secret) to require it.
+        const token = (env as Env & { ADMIN_TOKEN?: string }).ADMIN_TOKEN;
+        if (token && request.headers.get("Authorization") !== `Bearer ${token}`) {
+          return json({ ok: false, errors: ["Unauthorized: send Authorization: Bearer <ADMIN_TOKEN>."] }, 401);
+        }
         const body = (await request.json().catch(() => null)) as { items?: unknown; source?: string } | unknown[] | null;
         const items = Array.isArray(body) ? body : body?.items;
         const source = !Array.isArray(body) && typeof body?.source === "string" ? body.source : "dcTrack export";

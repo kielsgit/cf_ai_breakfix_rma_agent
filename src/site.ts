@@ -361,7 +361,13 @@ export class SiteAgent extends DurableObject<Env> {
       if (!result.ok) ws.send(JSON.stringify({ type: "error", error: result.error }));
     }
     if (msg.type === "action" && msg.repairId && msg.event) {
-      const reply = await this.sendStepEvent(site, msg.event, msg.repairId);
+      let reply: string;
+      try {
+        reply = await this.sendStepEvent(site, msg.event, msg.repairId);
+      } catch (err) {
+        console.error("action failed:", String(err));
+        reply = `Couldn't record that on ${msg.repairId} (${String(err).replace(/^Error:\s*/, "").slice(0, 160)}).`;
+      }
       this.say(reply, "step");
       this.broadcastState(site);
     }
@@ -571,10 +577,24 @@ export class SiteAgent extends DurableObject<Env> {
     const openSummary = this.openRepairs()
       .map((r) => `${r.id} ${r.hostname} ${r.part} ${r.stage}`)
       .join("; ");
+    let reply: string;
+    try {
+      reply = await this.handleChat(site, text, history, openSummary);
+    } catch (err) {
+      // Never leave the engineer waiting: say what failed, in plain words.
+      console.error("chat failed:", String(err));
+      reply = `Sorry, I couldn't finish that (${String(err).replace(/^Error:\s*/, "").slice(0, 160)}). Nothing else was changed; please try again.`;
+    }
+    this.say(reply);
+    this.broadcastState(site);
+    return reply;
+  }
+
+  private async handleChat(site: string, text: string, history: ChatTurn[], openSummary: string): Promise<string> {
     const intent = await extractIntent(this.env.AI, site.toUpperCase(), history, text, openSummary);
 
     let reply: string;
-    const pending = this.meta("pending_report");
+    const pending = this.pendingReport();
     const namesNewAsset = Boolean(intent.hostname || intent.serial || (intent.rack != null && intent.u != null));
     if (
       pending &&
@@ -584,8 +604,7 @@ export class SiteAgent extends DurableObject<Env> {
       (intent.suspected_part || guessPart(text))
     ) {
       // The engineer is answering "which part?" for a failure reported in the previous message.
-      const p = JSON.parse(pending) as { serial: string; symptom: string };
-      reply = await this.openRepair(site, p.serial, p.symptom, (intent.suspected_part ?? guessPart(text))!);
+      reply = await this.openRepair(site, pending.serial, pending.symptom, (intent.suspected_part ?? guessPart(text))!);
     } else if (intent.intent === "report_failure") {
       reply = await this.reportFailure(site, intent, text);
     } else if (intent.intent === "step_update" && intent.step_event) {
@@ -595,9 +614,19 @@ export class SiteAgent extends DurableObject<Env> {
     } else {
       reply = intent.reply ?? HELP;
     }
-    this.say(reply);
-    this.broadcastState(site);
     return reply;
+  }
+
+  /** A "which part?" question still waiting for an answer. Expires after 15 minutes. */
+  private pendingReport(): { serial: string; symptom: string } | null {
+    const raw = this.meta("pending_report");
+    if (!raw) return null;
+    const p = JSON.parse(raw) as { serial: string; symptom: string; at?: number };
+    if (!p.at || Date.now() - p.at > 15 * 60_000) {
+      this.setMeta("pending_report", null);
+      return null;
+    }
+    return p;
   }
 
   private async reportFailure(site: string, intent: Intent, text: string): Promise<string> {
@@ -618,7 +647,7 @@ export class SiteAgent extends DurableObject<Env> {
     const symptom = intent.symptom ?? "No symptom given";
     const part = intent.suspected_part ?? guessPart(symptom);
     if (!part) {
-      this.setMeta("pending_report", JSON.stringify({ serial: asset.serial, symptom }));
+      this.setMeta("pending_report", JSON.stringify({ serial: asset.serial, symptom, at: Date.now() }));
       return `Found ${asset.hostname} (${asset.vendor} ${asset.model}, ${asset.serial}). Which part do you suspect: PSU, DIMM, NVMe, fan, NIC, optic, GPU, or motherboard?`;
     }
     return this.openRepair(site, asset.serial, symptom, part);
@@ -638,7 +667,14 @@ export class SiteAgent extends DurableObject<Env> {
       id, workflowId, serial, asset.hostname, symptom, part, now,
     );
     this.logEvent(id, `Repair opened from chat: ${symptom}`);
-    await this.env.REPAIR_WORKFLOW.create({ id: workflowId, params: { site: site.toUpperCase(), repairId: id } satisfies RepairParams });
+    try {
+      await this.env.REPAIR_WORKFLOW.create({ id: workflowId, params: { site: site.toUpperCase(), repairId: id } satisfies RepairParams });
+    } catch (err) {
+      // Without a workflow the repair can't move, so cancel it rather than leave it open forever.
+      this.sql.exec(`UPDATE repairs SET stage = 'cancelled', closed_at = ? WHERE id = ?`, Date.now(), id);
+      this.logEvent(id, `Cancelled: the repair workflow could not start (${String(err).slice(0, 120)})`);
+      throw new Error(`the repair workflow could not start, so ${id} was cancelled`);
+    }
     await this.notify(site, id, "repair_opened");
     const warranty = !asset.warranty_end
       ? "of unknown warranty status (no Warranty End in DCIM)"
@@ -660,7 +696,12 @@ export class SiteAgent extends DurableObject<Env> {
         ? `${repairId} isn't waiting for "${label}". Open repairs: ${list}.`
         : `Which repair is that for? Open repairs: ${list}.`;
     }
-    const instance = await this.env.REPAIR_WORKFLOW.get(repair.workflow_id);
+    let instance: WorkflowInstance;
+    try {
+      instance = await this.env.REPAIR_WORKFLOW.get(repair.workflow_id);
+    } catch {
+      return `${repair.id}'s workflow is no longer running, so the update wasn't recorded. Reset the demo or open a new repair for ${repair.hostname}.`;
+    }
     if (event === "validation_passed" || event === "validation_failed") {
       await instance.sendEvent({ type: "validation_result", payload: { passed: event === "validation_passed" } });
     } else {
@@ -776,8 +817,12 @@ export class SiteAgent extends DurableObject<Env> {
     this.broadcastState(site);
   }
 
-  async wfClose(site: string, repairId: string, outcome: "resolved" | "escalated") {
+  async wfClose(site: string, repairId: string, outcome: "resolved" | "escalated", reason?: string) {
+    const exists = this.sql.exec(`SELECT 1 FROM repairs WHERE id = ?`, repairId).toArray().length > 0;
+    if (!exists) return; // e.g. the demo was reset while this workflow was running
     const r = this.repair(repairId);
+    if (!OPEN_STAGES.includes(r.stage)) return; // already closed
+    if (reason) this.logEvent(repairId, reason);
     const now = Date.now();
     this.sql.exec(`UPDATE repairs SET stage = ?, closed_at = ? WHERE id = ?`, outcome, now, repairId);
     if (outcome === "resolved") {

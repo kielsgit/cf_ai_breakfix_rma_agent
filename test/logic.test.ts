@@ -197,3 +197,12 @@ describe("formatMinutes", () => {
     expect(formatMinutes(null)).toBe("n/a");
   });
 });
+
+describe("review fixes", () => {
+  it("doesn't read a server model like R760 as a rack number", () => {
+    expect(parseAssetRef("the R760 in rack 12 U6 has a bad DIMM")).toMatchObject({ rack: 12, u: 6 });
+    expect(findAsset(assets, parseAssetRef("the R760 in rack 12 U6 has a bad DIMM"))?.hostname).toBe("sea04-r12-u6");
+    expect(parseAssetRef("PowerEdge R7625 in SEA04-R13 U32").rack).toBe(13);
+    expect(parseAssetRef("R760 throwing errors").rack).toBeUndefined();
+  });
+});
