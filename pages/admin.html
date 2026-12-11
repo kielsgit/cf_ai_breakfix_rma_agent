@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Admin · Emailed reports</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="admin.css" />
+  <script src="config.js"></script>
+</head>
+<body class="admin">
+  <header>
+    <div class="brand">
+      <span class="logo">BF</span>
+      <div>
+        <h1>Admin · Emailed reports</h1>
+        <p class="sub">Site <span id="site-name">SEA04</span></p>
+      </div>
+    </div>
+    <div class="header-right">
+      <a class="ghost linkbtn" href="index.html">Back to the agent</a>
+      <button id="signout" class="ghost" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <main class="admin-main">
+    <form id="login" class="card" autocomplete="off">
+      <h2>Administrator sign-in</h2>
+      <p class="hint">Enter the <code>ADMIN_TOKEN</code> secret set on the Worker. It stays in this browser tab only and is cleared when you close it.</p>
+      <div class="row">
+        <input type="password" id="token" placeholder="Admin token" autocomplete="off" />
+        <button type="submit">Sign in</button>
+      </div>
+      <div id="login-status" class="status" role="status" aria-live="polite"></div>
+    </form>
+
+    <div id="app" hidden>
+      <section class="card">
+        <div id="mode" class="banner"></div>
+        <label class="check"><input type="checkbox" id="signups" /> Let people add their own address from the Reports panel</label>
+        <p class="hint" id="limits"></p>
+      </section>
+
+      <section class="card">
+        <h2>Addresses getting reports</h2>
+        <div class="table-scroll">
+          <table class="rtable" id="recipients">
+            <thead><tr><th>Email</th><th>Weekly</th><th>Day</th><th>Time</th><th>Time zone</th><th>Next send</th><th>Last send</th><th></th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <p id="empty" class="hint" hidden>No addresses yet.</p>
+        <div id="status" class="status" role="status" aria-live="polite"></div>
+      </section>
+
+      <form id="add" class="card">
+        <h2>Add an address</h2>
+        <p class="hint">Added by you, so no confirmation email is sent.</p>
+        <div class="row">
+          <input type="email" id="add-email" placeholder="name@company.com" maxlength="254" required />
+          <label class="check"><input type="checkbox" id="add-weekly" checked /> Weekly</label>
+          <select id="add-day"></select>
+          <select id="add-hour"></select>
+          <select id="add-tz"></select>
+          <button type="submit">Add</button>
+        </div>
+      </form>
+
+      <section class="card">
+        <h2>Recent email activity</h2>
+        <div class="table-scroll">
+          <table class="rtable"><thead><tr><th>When</th><th>Kind</th><th>Address</th><th>Result</th><th>By</th><th>Detail</th></tr></thead><tbody id="log"></tbody></table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="common.js"></script>
+  <script src="admin.js"></script>
+</body>
+</html>

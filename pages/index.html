@@ -19,6 +19,7 @@
     <div class="header-right">
       <span id="conn" class="conn off">connecting</span>
       <button id="report-toggle" class="ghost" aria-expanded="false" aria-controls="report-panel">Reports</button>
+      <a id="admin-link" class="ghost linkbtn" href="admin.html" title="Manage who gets emailed reports">Admin</a>
       <button id="sla-toggle" class="ghost" aria-expanded="false" aria-controls="sla-panel">SLA settings</button>
       <button id="reset" class="ghost" title="Restore the mock site to its starting state">Reset demo</button>
     </div>
@@ -55,6 +56,21 @@
             <button type="submit" class="secondary">Run ad-hoc report</button>
           </form>
         </div>
+        <form id="email-form" class="email-form" novalidate>
+          <div class="email-row">
+            <label class="grow">Email the report to <input type="email" id="email-to" placeholder="name@company.com" autocomplete="email" maxlength="254" required /></label>
+            <button type="submit" id="email-submit">Send report</button>
+          </div>
+          <label class="check"><input type="checkbox" id="email-weekly" /> Also send it automatically every week</label>
+          <div id="email-schedule" class="email-schedule" hidden>
+            <label>Day <select id="email-day"></select></label>
+            <label>Time <select id="email-hour"></select></label>
+            <label>Time zone <select id="email-tz"></select></label>
+          </div>
+          <label class="check" id="email-now-wrap" hidden><input type="checkbox" id="email-now" checked /> Send a copy now as well</label>
+          <div id="email-status" class="email-status" role="status" aria-live="polite"></div>
+          <span class="hint">Each email has an unsubscribe link. The weekly report covers the 7 days before it is sent.</span>
+        </form>
         <div id="report-status" class="report-status" role="status" aria-live="polite"></div>
         <div id="report-out" class="report-out" hidden></div>
       </section>
@@ -140,6 +156,7 @@
     </section>
   </main>
 
+  <script src="common.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

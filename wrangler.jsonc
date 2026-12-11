@@ -23,7 +23,18 @@
   // The Worker also serves it so `wrangler dev` runs everything on one origin.
   "assets": { "directory": "./pages", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
 
+  // Emailed reports. Delivery is simulated (logged, nothing sent) until you turn on Cloudflare Email Service:
+  //   1. Onboard a domain you own under Email Service > Email Sending in the Cloudflare dashboard.
+  //   2. Uncomment the send_email binding below and set EMAIL_FROM under "vars" to an address on that domain.
+  //   3. Set the admin secret:  npx wrangler secret put ADMIN_TOKEN   (the Admin page and its API stay off without it)
+  // On the Workers Free plan Cloudflare only delivers to verified destination addresses in your account;
+  // sending to any address needs Workers Paid.
+  // "send_email": [{ "name": "EMAIL" }],
+
   "vars": {
+    // The chat UI's address, linked from report emails.
+    "APP_URL": "https://cf-ai-breakfix-rma-agent.pages.dev",
+    // "EMAIL_FROM": "reports@your-domain.example",
     // Starting part-delivery SLA in minutes, used once when a site is first created.
     // After that, every stage's SLA is set in the UI (SLA settings) and stored in the site's Durable Object.
     "RMA_SLA_MINUTES": "5"

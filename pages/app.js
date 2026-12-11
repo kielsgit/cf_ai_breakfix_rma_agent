@@ -847,3 +847,62 @@ setInterval(() => {
 }, 1000);
 
 connect();
+
+// ---------- Email the report ----------
+// POST /api/sites/:site/email-reports. The Worker decides whether the address must confirm first.
+(() => {
+  const form = $("email-form");
+  if (!form) return;
+  let browserZone;
+  try {
+    browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {}
+  // Only offer the browser's zone if the Worker will accept it: it validates against Intl, so any real zone is fine.
+  fillScheduleSelects($("email-day"), $("email-hour"), $("email-tz"), { d: 1, h: 8, z: browserZone || "UTC", extraZone: browserZone });
+  if (browserZone) $("email-tz").value = browserZone;
+
+  const status = (text, isError = false) => {
+    const el = $("email-status");
+    el.textContent = text;
+    el.style.color = isError ? "var(--bad)" : "";
+  };
+  const sync = () => {
+    const weekly = $("email-weekly").checked;
+    $("email-schedule").hidden = !weekly;
+    $("email-now-wrap").hidden = !weekly;
+    $("email-submit").textContent = weekly ? "Save and send" : "Send report";
+  };
+  $("email-weekly").addEventListener("change", sync);
+  sync();
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = $("email-to").value.trim();
+    if (!email || !$("email-to").checkValidity()) return status("Enter a valid email address.", true);
+    const weekly = $("email-weekly").checked;
+    const button = $("email-submit");
+    button.disabled = true;
+    status("Working on it…");
+    try {
+      const res = await fetch(`${API || location.origin}/api/sites/${SITE}/email-reports`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email,
+          weekly,
+          send_now: weekly ? $("email-now").checked : true,
+          day: Number($("email-day").value),
+          hour: Number($("email-hour").value),
+          tz: $("email-tz").value,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      status(data.message || "Done.");
+    } catch (err) {
+      status(err.message || String(err), true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+})();

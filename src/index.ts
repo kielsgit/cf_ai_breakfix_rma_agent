@@ -1,23 +1,19 @@
 // Worker entry point: routes the API and real-time chat to the right site's Durable Object.
 import { exportFileName, isExportSection, reportTable, toDelimited } from "./report";
+import { handleEmailRoutes } from "./email-routes";
+import { CORS, json } from "./http";
 import type { SiteAgent } from "./site";
 
 export { SiteAgent } from "./site";
 export { RepairWorkflow } from "./workflow";
 
-const CORS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-};
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...CORS } });
-
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
+
+    const emailResponse = await handleEmailRoutes(request, env, url);
+    if (emailResponse) return emailResponse;
 
     // /api/sites/:site/(ws|state|chat|sla|dcim|report|report.csv|reset)
     const m = url.pathname.match(/^\/api\/sites\/([A-Za-z]{3}\d{2})\/(ws|state|chat|sla|dcim|report|report\.csv|reset)$/);

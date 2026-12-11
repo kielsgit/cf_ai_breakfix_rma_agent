@@ -281,3 +281,17 @@ a.btn { font: inherit; border-radius: 6px; padding: 5px 9px; font-size: 12px; fo
 .export-live select { font: inherit; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 .export-formula { display: block; padding: 6px 8px; background: #fff; border: 1px solid var(--line); border-radius: 6px; word-break: break-all; font-size: 11px; }
 @media print { .report-export { display: none !important; } }
+
+/* Email the report */
+.linkbtn { display: inline-flex; align-items: center; padding: 7px 12px; border-radius: 8px; font-size: 14px; text-decoration: none; }
+.email-form { margin: 8px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #f9fafb; display: grid; gap: 8px; }
+.email-row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.email-form label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+.email-form label.grow { flex: 1 1 240px; }
+.email-form label.check { display: flex; gap: 6px; align-items: center; color: var(--ink); font-size: 13px; }
+.email-form input[type="email"], .email-form select { font: inherit; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); }
+.email-schedule { display: flex; gap: 10px; flex-wrap: wrap; }
+.email-status { min-height: 1.2em; font-size: 13px; }
+@media print { .email-form, #admin-link { display: none !important; } }
+.email-form [hidden], .admin [hidden] { display: none !important; }
+a.linkbtn { color: var(--ink); }

@@ -1,0 +1,24 @@
+.admin-main { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; }
+.admin .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.admin .card h2 { font-size: 15px; margin: 0 0 8px; }
+.admin .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.admin input[type="email"], .admin input[type="password"], .admin select { font: inherit; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); }
+.admin input[type="password"], .admin input[type="email"] { flex: 1 1 220px; }
+.admin label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.admin .status { min-height: 1.2em; font-size: 13px; margin-top: 8px; }
+.admin .banner { padding: 8px 10px; border-radius: 8px; margin-bottom: 10px; font-size: 13px; }
+.admin .banner.sim { background: #fffaeb; border: 1px solid #fedf89; }
+.admin .banner.live { background: #ecfdf3; border: 1px solid #abefc6; }
+.admin td.actions { white-space: nowrap; }
+.admin td.actions button { margin-right: 4px; padding: 5px 9px; font-size: 12px; }
+.admin button.danger { background: #fff; color: var(--bad); border: 1px solid var(--bad); }
+.admin .tag { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: #f2f4f7; color: var(--muted); }
+.admin .tag.pending { background: #fffaeb; color: #b54708; }
+.admin .tag.failed { background: #fef3f2; color: var(--bad); }
+.admin .rtable select { padding: 4px 5px; font-size: 12px; }
+body.admin { display: block; }
+.admin-main { display: grid; width: 100%; box-sizing: border-box; }
+.admin .card { min-width: 0; }
+.admin .rtable td { vertical-align: middle; }
+main.admin-main { grid-template-columns: minmax(0, 1fr); height: auto; padding: 16px; align-content: start; }
+.admin-main > div { display: grid; gap: 14px; min-width: 0; }

@@ -171,6 +171,25 @@ Click **Reports** in the header, then **Weekly report**. One click produces the 
 
 The report is also available over HTTP (see the API table). Reports are computed from the repair records the site already keeps, so there is nothing extra to maintain.
 
+## Emailed reports and the Admin page
+
+In the **Reports** panel, **Email the report to** sends the current weekly report to an address. Tick **Also send it automatically every week** to pick a day, an hour, and a time zone; the report then goes out on that day, covering the 7 days before it. People can unsubscribe from any email, and an administrator can see and change everything on the **Admin** page (`admin.html`, linked in the header).
+
+**Admin page:** lists every address with its weekly setting, day, time, time zone, next and last send. The administrator can change those settings, send a report now, remove an address, add an address directly (no confirmation email), turn public sign-up on or off, and see the recent email log. Sign in with the `ADMIN_TOKEN` secret; it is kept for the browser tab only.
+
+**How it stays safe:**
+- **Admin API closed by default.** It needs `Authorization: Bearer <ADMIN_TOKEN>`. If no token is set, it answers 503 on any deployed address and is open only on `localhost`, so a deployed Worker never exposes the list by accident. Set it with `npx wrangler secret put ADMIN_TOKEN`.
+- **No mail to strangers.** With live delivery, a new address (or a change to its weekly schedule) waits for the person to click a confirmation link in their own inbox. The links open a page with a button, so mail scanners that prefetch links cannot confirm or unsubscribe anyone. Public sign-up is limited to 40 emails a day per site, 3 reports a day per address, one confirmation an hour per address, and 100 addresses; unconfirmed addresses are dropped after 7 days.
+- **Sends are exact.** The weekly time is computed in the chosen zone, including daylight saving changes and half-hour zones. The next time is booked before the send, so a crash cannot send twice; a failed send is retried every 15 minutes, up to 3 times. One report and one summary are built for everyone due at the same moment. Report emails escape every value.
+- The list survives **Reset demo**.
+
+**Delivery** uses the [Cloudflare Email Service](https://developers.cloudflare.com/email-service/) `send_email` binding. Until it is set up, delivery is **simulated**: the email is logged (and shown on the Admin page) and nothing leaves the Worker, so the whole feature can be tried with no domain. To send for real:
+1. Onboard a domain you own under Email Service in the Cloudflare dashboard.
+2. In `wrangler.jsonc`, uncomment `"send_email": [{ "name": "EMAIL" }]` and set `EMAIL_FROM` (an address on that domain). Optionally set `PUBLIC_API_URL` if the Worker is served from a custom domain.
+3. `npx wrangler secret put ADMIN_TOKEN`, then `npm run deploy`.
+
+On the Workers Free plan, Cloudflare only delivers to verified destination addresses in your account; sending to any address needs Workers Paid. Delivery errors are shown on the Admin page in plain words.
+
 ## Try it
 
 Two demo paths, both available as one-click prompts in the UI:
@@ -219,6 +238,10 @@ SLA targets start at 5 minutes for part delivery and 10 minutes each for replace
 | POST | `/api/sites/:site/sla` | `{"awaiting_part":240,"awaiting_replacement":120,"awaiting_validation":60}` in minutes (1 to 10080). Same as the SLA settings panel. |
 | POST | `/api/sites/:site/report` | With no body: the weekly report (last 7 days). With `{"from":"2026-12-01","to":"2026-12-10"}` (UTC dates, up to 366 days): an ad-hoc report. Returns `report` (all numbers), `summary`, `summary_source` (`llm` or `template`), and `markdown`. |
 | GET | `/api/sites/:site/report.csv` | The report figures as a spreadsheet file, with no AI call. Query: `from` and `to` (UTC dates; omit both for the last 7 days), `section` (`all`, `summary`, `parts`, `sla`, `vendors`, `repairs`), `format` (`csv` or `tsv`), `download=1` to send it as a file. Use it from Google Sheets with `=IMPORTDATA("https://<your-worker>/api/sites/SEA04/report.csv?section=vendors")`. |
+| POST | `/api/sites/:site/email-reports` | Email the report: `{"email","weekly":true,"day":1,"hour":8,"tz":"America/Los_Angeles","send_now":true}` (`day` 0 = Sunday). With live delivery a new address gets a confirmation email first. |
+| GET, POST | `/api/sites/:site/email-reports/confirm?token=` and `/unsubscribe?token=` | The links in emails: a page with a button; the POST does the action. |
+| GET, POST | `/api/sites/:site/admin/email-reports` | Admin (Bearer `ADMIN_TOKEN`). GET lists addresses, settings, delivery mode, and the log; POST adds a confirmed address. |
+| POST, PATCH, DELETE | `/api/sites/:site/admin/email-reports/:id` | Admin. Change `weekly_enabled`, `day`, `hour`, `tz`; or remove the address. `POST .../:id/send` sends now; `POST .../settings` with `{"public_signups":false}` turns off public sign-up. |
 | POST | `/api/sites/:site/reset` | Restores the mock site and cancels open repair workflows. |
 
 Workflow events: `part_received`, `part_replaced`, `validation_result` (`{"passed": true|false}`). WebSocket clients can also send `{"type":"set_sla","targets":{...}}`.
@@ -243,8 +266,11 @@ src/notify.ts    Notification routing rules and 75% warning timing (unit tested)
 src/dcim.ts      DCIM export import and validation: fields, 48 RU limit, overlaps (unit tested)
 src/logic.ts     Deterministic logic and metrics (unit tested)
 src/report.ts    Weekly and ad-hoc report calculations, vendor scorecard, summary number check (unit tested)
+src/schedule.ts  Weekly send times in any time zone, DST-safe, and retry planning (unit tested)
+src/email.ts     Report and confirmation emails, address checks, delivery through the send_email binding (unit tested)
+src/email-routes.ts, src/http.ts  Email routes, confirm and unsubscribe pages, admin access check
 src/data.ts      Mock DCIM export for a 20-cabinet, two-row site (239 devices), spares, and repair history
-pages/           Chat UI (Cloudflare Pages)
+pages/           Chat UI and Admin page (Cloudflare Pages)
 test/            Vitest unit tests
 PROMPTS.md       AI-assisted development prompt history
 ```
@@ -255,7 +281,8 @@ PROMPTS.md       AI-assisted development prompt history
 - Vendor RMAs are simulated. Next step: open RMAs through vendor APIs and pull tracking for the part.
 - SLA targets are per site and per stage, so the vendor scorecard rates every vendor against the same part delivery target. Next step: per-vendor contract SLAs (for example 4-hour onsite versus next business day), stored with each repair so the scorecard stays correct when contracts change.
 - Google Sheets export is by paste or `IMPORTDATA` link. Next step: Google sign-in (OAuth) so the agent creates and updates a Sheet in the user's own Drive, with the sheet link posted to Slack.
-- Reports run on demand. Next step: a Cron Trigger that generates the weekly report every Monday and posts it to Slack or email with the Markdown attached.
+- Reports are emailed weekly to the addresses on the Admin page. Next step: attach the CSV, add the list to Slack, and give each address its own site list.
+- The Admin page uses one shared `ADMIN_TOKEN`. A production version would sit behind Cloudflare Access with named administrators and an audit trail.
 - Availability in reports comes from repair records. Device status changes outside the repair workflow (for example a DCIM edit) are not counted.
 - DCIM data comes from a mock export or the import endpoint. Next step: a scheduled sync from the dcTrack REST API (or NetBox), with repair status written back.
 - Voice input through Cloudflare Realtime for hands-busy work in the cage.

@@ -7,6 +7,8 @@ import { DEMO_LAYOUT_VERSION, SEED_HISTORY, SEED_SPARES, seedAssets } from "./da
 import { RACK_UNITS, importDcim } from "./dcim";
 import { answerFromFacts, extractIntent, writeReportSummary, type ChatTurn, type Intent } from "./llm";
 import { adhocRange, buildReport, reportFacts, reportMarkdown, templateSummary, weeklyRange } from "./report";
+import { confirmationEmail, friendlyMailError, mailMode, normalizeEmail, reportEmail, sendMail, type MailEnv } from "./email";
+import { describeSchedule, formatLocal, nextWeeklyRun, parseDay, planAfterSend, validHour, validTimeZone } from "./schedule";
 import { ROUTING_RULES, isCriticalAsset, route, warningTime, type Channel, type NotifyEvent, type Urgency } from "./notify";
 import {
   OPEN_STAGES,
@@ -67,6 +69,43 @@ interface NotificationRow {
 
 const MAX_DELIVERY_ATTEMPTS = 3;
 
+// Emailed reports: limits that keep a public form from being used to send mail to strangers.
+const DAY_MS = 86_400_000;
+const MAX_RECIPIENTS = 100;
+const PUBLIC_DAILY_EMAIL_CAP = 40; // report and confirmation emails requested through the public form, per day
+const PER_ADDRESS_DAILY_REPORTS = 3;
+const CONFIRM_COOLDOWN_MS = 3_600_000; // one confirmation email per address per hour
+const PENDING_TTL_MS = 7 * DAY_MS; // unconfirmed addresses are dropped after a week
+const EMAIL_LOG_KEEP = 300;
+
+interface RecipientRow {
+  id: number;
+  email: string;
+  token: string;
+  verified: number;
+  weekly_enabled: number;
+  day: number;
+  hour: number;
+  tz: string;
+  pending: string | null;
+  source: string;
+  created_at: number;
+  confirmation_sent_at: number | null;
+  next_run_at: number | null;
+  last_sent_at: number | null;
+  last_status: string | null;
+  last_error: string | null;
+  attempts: number;
+}
+
+interface PendingIntent {
+  weekly: boolean;
+  day: number;
+  hour: number;
+  tz: string;
+  send_now: boolean;
+}
+
 interface RepairEvent {
   repair_id: string;
   ts: number;
@@ -104,6 +143,12 @@ export class SiteAgent extends DurableObject<Env> {
       `CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, repair_id TEXT, ts INTEGER, message TEXT)`,
       `CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, role TEXT, kind TEXT, content TEXT)`,
       `CREATE TABLE IF NOT EXISTS sla (stage TEXT PRIMARY KEY, minutes INTEGER)`,
+      // Emailed reports. Not dropped by "Reset demo": the administrator's list survives a reset, like the SLA settings.
+      `CREATE TABLE IF NOT EXISTS email_recipients (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE, token TEXT,
+        verified INTEGER DEFAULT 0, weekly_enabled INTEGER DEFAULT 0, day INTEGER DEFAULT 1, hour INTEGER DEFAULT 8, tz TEXT DEFAULT 'UTC',
+        pending TEXT, source TEXT, created_at INTEGER, confirmation_sent_at INTEGER, next_run_at INTEGER,
+        last_sent_at INTEGER, last_status TEXT, last_error TEXT, attempts INTEGER DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS email_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, recipient TEXT, kind TEXT, status TEXT, detail TEXT, via TEXT)`,
       // Outbox: every notification is written here first, then delivered; failed deliveries retry from the alarm.
       `CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, repair_id TEXT, event TEXT,
         channel TEXT, audience TEXT, urgency TEXT, message TEXT, action TEXT, status TEXT, attempts INTEGER DEFAULT 0,
@@ -525,6 +570,10 @@ export class SiteAgent extends DurableObject<Env> {
     }
     const retry = this.sql.exec<{ t: number | null }>(`SELECT MIN(next_attempt_at) AS t FROM notifications WHERE status = 'retrying'`).toArray()[0]?.t;
     if (retry != null) next = Math.min(next, retry);
+    const nextReport = this.sql
+      .exec<{ t: number | null }>(`SELECT MIN(next_run_at) AS t FROM email_recipients WHERE verified = 1 AND weekly_enabled = 1 AND next_run_at IS NOT NULL`)
+      .toArray()[0]?.t;
+    if (nextReport != null) next = Math.min(next, nextReport);
     if (next === Infinity) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.max(next, now + 100));
   }
@@ -548,6 +597,11 @@ export class SiteAgent extends DurableObject<Env> {
     }
     const due = this.sql.exec<{ id: number }>(`SELECT id FROM notifications WHERE status = 'retrying' AND next_attempt_at <= ?`, now).toArray();
     for (const { id } of due) await this.deliver(id);
+    try {
+      await this.sendDueReports(site, now);
+    } catch (err) {
+      console.error("weekly report emails failed:", String(err));
+    }
     this.broadcastState(site);
     await this.scheduleAlarm();
   }
@@ -589,6 +643,336 @@ export class SiteAgent extends DurableObject<Env> {
       range = weeklyRange(now);
     }
     return { ok: true as const, report: buildReport({ site: this.meta("site") ?? site.toUpperCase(), repairs: this.repairs(), assets: this.assets(), now, range }) };
+  }
+
+  // ---------- Emailed reports ----------
+  // People are added by the public form (they must confirm first, unless delivery is simulated) or by the
+  // administrator (trusted). Weekly sends run from the same Durable Object alarm as the SLA warnings.
+
+  private newToken(): string {
+    const bytes = crypto.getRandomValues(new Uint8Array(24));
+    return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  private recipient(where: "email" | "token" | "id", value: string | number): RecipientRow | null {
+    return (this.sql.exec(`SELECT * FROM email_recipients WHERE ${where} = ?`, value).toArray()[0] as unknown as RecipientRow | undefined) ?? null;
+  }
+
+  private rememberOrigin(origin?: string) {
+    if (origin && !(this.env as MailEnv).PUBLIC_API_URL?.trim()) this.setMeta("api_origin", origin);
+  }
+
+  /** The Worker's public address, for confirm and unsubscribe links. */
+  private apiBase(): string {
+    return ((this.env as MailEnv).PUBLIC_API_URL?.trim() || this.meta("api_origin") || "").replace(/\/$/, "");
+  }
+
+  private mailLog(kind: string, recipient: string, status: string, detail: string, via: string) {
+    this.sql.exec(`INSERT INTO email_log (ts, recipient, kind, status, detail, via) VALUES (?, ?, ?, ?, ?, ?)`, Date.now(), recipient, kind, status, detail.slice(0, 300), via);
+  }
+
+  private pruneEmail() {
+    this.sql.exec(`DELETE FROM email_recipients WHERE verified = 0 AND created_at < ?`, Date.now() - PENDING_TTL_MS);
+    this.sql.exec(`DELETE FROM email_log WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM email_log) - ?`, EMAIL_LOG_KEEP);
+  }
+
+  private countLog(sinceMs: number, where: string, ...args: (string | number)[]): number {
+    return (this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM email_log WHERE ts > ? AND ${where}`, Date.now() - sinceMs, ...args).toArray()[0]?.n ?? 0);
+  }
+
+  private setSchedule(id: number, weekly: boolean, day: number, hour: number, tz: string) {
+    this.sql.exec(
+      `UPDATE email_recipients SET weekly_enabled = ?, day = ?, hour = ?, tz = ?, next_run_at = ?, attempts = 0 WHERE id = ?`,
+      weekly ? 1 : 0, day, hour, tz, weekly ? nextWeeklyRun(Date.now(), day, hour, tz) : null, id,
+    );
+    void this.scheduleAlarm();
+  }
+
+  private async emailReportData(site: string) {
+    const r = await this.report(site);
+    if (!r.ok) throw new Error(r.error);
+    return { report: r.report, summary: r.summary, source: r.summary_source };
+  }
+
+  /** Sends the weekly report to one person and records the outcome. Never throws. */
+  private async deliverReport(
+    site: string,
+    rec: RecipientRow,
+    data: { report: Parameters<typeof reportEmail>[0]; summary: string; source: "llm" | "template" },
+    via: string,
+  ): Promise<{ ok: true; mode: "sent" | "simulated"; detail: string } | { ok: false; error: string }> {
+    const msg = reportEmail(data.report, data.summary, {
+      recipient: rec.email,
+      unsubscribeUrl: `${this.apiBase()}/api/sites/${site.toUpperCase()}/email-reports/unsubscribe?token=${rec.token}`,
+      appUrl: (this.env as MailEnv).APP_URL?.trim() || null,
+      summarySource: data.source,
+    });
+    try {
+      const res = await sendMail(this.env as MailEnv, rec.email, msg);
+      this.mailLog("report", rec.email, res.mode, res.detail, via);
+      this.sql.exec(`UPDATE email_recipients SET last_sent_at = ?, last_status = ?, last_error = NULL WHERE id = ?`, Date.now(), res.mode, rec.id);
+      return { ok: true, mode: res.mode, detail: res.detail };
+    } catch (err) {
+      const reason = friendlyMailError(err);
+      this.mailLog("report", rec.email, "failed", reason, via);
+      this.sql.exec(`UPDATE email_recipients SET last_status = 'failed', last_error = ? WHERE id = ?`, reason, rec.id);
+      return { ok: false, error: reason };
+    }
+  }
+
+  /** Called by the alarm: sends the weekly report to everyone who is due, then books each one's next time. */
+  private async sendDueReports(site: string, now: number) {
+    const due = this.sql
+      .exec(`SELECT * FROM email_recipients WHERE verified = 1 AND weekly_enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?`, now)
+      .toArray() as unknown as RecipientRow[];
+    if (!due.length) return;
+    const data = await this.emailReportData(site); // one report (and one summary) for everyone due
+    for (const rec of due) {
+      // Book the next time first, so a crash can't send the same report twice.
+      const nextWeekly = nextWeeklyRun(now, rec.day, rec.hour, rec.tz);
+      this.sql.exec(`UPDATE email_recipients SET next_run_at = ? WHERE id = ?`, nextWeekly, rec.id);
+      const res = await this.deliverReport(site, rec, data, "schedule");
+      const plan = planAfterSend(res.ok, Date.now(), nextWeekly, rec.attempts);
+      this.sql.exec(`UPDATE email_recipients SET next_run_at = ?, attempts = ? WHERE id = ?`, plan.next_run_at, plan.attempts, rec.id);
+    }
+  }
+
+  private describePending(p: PendingIntent): string {
+    const weekly = p.weekly ? `the weekly report ${describeSchedule(p.day, p.hour, p.tz).replace(/^(\w+)s at/, "every $1 at")}` : "";
+    const once = p.send_now ? "one copy of the current weekly report" : "";
+    return [weekly, once].filter(Boolean).join(", plus ");
+  }
+
+  // ----- Public: add yourself -----
+
+  /**
+   * The Reports panel's "send to an email address". With delivery simulated, nothing leaves the Worker, so the
+   * address is accepted straight away. With live delivery, a new address (or any change to its weekly schedule)
+   * waits for the person to confirm from their own inbox, so nobody can be signed up by someone else.
+   */
+  async emailSubscribe(site: string, body: Record<string, unknown>, origin: string) {
+    this.ensureSeeded(site);
+    this.rememberOrigin(origin);
+    this.pruneEmail();
+    const fail = (status: number, error: string) => ({ ok: false as const, status, error });
+    if (this.meta("email_public_signups") === "0") return fail(403, "Adding email addresses is turned off by the administrator.");
+    const email = normalizeEmail(body.email);
+    if (!email) return fail(400, "Enter a valid email address.");
+    const weekly = body.weekly === true;
+    const sendNow = body.send_now !== false;
+    if (!weekly && !sendNow) return fail(400, "Choose to send the report now, every week, or both.");
+    let day = 1, hour = 8, tz = "UTC";
+    if (weekly) {
+      const d = parseDay(body.day ?? 1);
+      const h = validHour(body.hour ?? 8);
+      const z = validTimeZone(body.tz ?? "UTC");
+      if (d == null) return fail(400, "Pick a day of the week.");
+      if (h == null) return fail(400, "Pick an hour from 0 to 23.");
+      if (!z) return fail(400, "Pick a valid time zone.");
+      [day, hour, tz] = [d, h, z];
+    }
+    if (this.countLog(DAY_MS, "via = 'public'") >= PUBLIC_DAILY_EMAIL_CAP) return fail(429, "Too many report emails have been requested today. Try again tomorrow.");
+
+    const now = Date.now();
+    let rec = this.recipient("email", email);
+    const live = mailMode(this.env as MailEnv) === "live";
+    const count = this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM email_recipients`).toArray()[0]?.n ?? 0;
+    if (!rec && count >= MAX_RECIPIENTS) return fail(429, "The list is full. Ask the administrator to remove addresses.");
+
+    if (!live) {
+      // Simulated delivery: no real mail leaves, so there is nobody to protect and the address is accepted at once.
+      if (!rec) {
+        this.sql.exec(`INSERT INTO email_recipients (email, token, verified, source, created_at) VALUES (?, ?, 1, 'public', ?)`, email, this.newToken(), now);
+        rec = this.recipient("email", email)!;
+      }
+      if (weekly) this.setSchedule(rec.id, true, day, hour, tz);
+      let sent = "";
+      if (sendNow) {
+        const res = await this.deliverReport(site, rec, await this.emailReportData(site), "public");
+        sent = res.ok ? " The email was simulated (nothing was actually sent); see the administrator's email log." : ` Sending failed: ${res.error}`;
+      }
+      const fresh = this.recipient("email", email)!;
+      return {
+        ok: true as const, status: weekly ? "scheduled" : "sent", simulated: true,
+        next_send_at: weekly ? fresh.next_run_at : null,
+        message: `${weekly ? `Added to the weekly report list: ${describeSchedule(day, hour, tz)}. Next send: ${formatLocal(fresh.next_run_at!, tz)}.` : "Report sent."}${sent}`,
+      };
+    }
+
+    // Live delivery. A confirmed address asking for a one-off copy needs no confirmation (limited to 3 a day).
+    if (rec?.verified && !weekly) {
+      if (this.countLog(DAY_MS, "kind = 'report' AND recipient = ?", email) >= PER_ADDRESS_DAILY_REPORTS) return fail(429, "This address already received the report 3 times today.");
+      const res = await this.deliverReport(site, rec, await this.emailReportData(site), "public");
+      return res.ok ? { ok: true as const, status: "sent", simulated: false, message: `Report sent to ${email}.` } : fail(502, res.error);
+    }
+    if (rec?.confirmation_sent_at && now - rec.confirmation_sent_at < CONFIRM_COOLDOWN_MS) {
+      return fail(429, "A confirmation email was already sent to this address in the last hour. Check the inbox (and spam).");
+    }
+    const pending: PendingIntent = { weekly, day, hour, tz, send_now: sendNow };
+    if (!rec) {
+      this.sql.exec(`INSERT INTO email_recipients (email, token, verified, source, created_at) VALUES (?, ?, 0, 'public', ?)`, email, this.newToken(), now);
+      rec = this.recipient("email", email)!;
+    }
+    this.sql.exec(`UPDATE email_recipients SET pending = ?, confirmation_sent_at = ? WHERE id = ?`, JSON.stringify(pending), now, rec.id);
+    const msg = confirmationEmail({
+      site: site.toUpperCase(), recipient: email, what: this.describePending(pending),
+      confirmUrl: `${this.apiBase()}/api/sites/${site.toUpperCase()}/email-reports/confirm?token=${rec.token}`,
+    });
+    try {
+      const res = await sendMail(this.env as MailEnv, email, msg);
+      this.mailLog("confirmation", email, res.mode, res.detail, "public");
+    } catch (err) {
+      const reason = friendlyMailError(err);
+      this.mailLog("confirmation", email, "failed", reason, "public");
+      if (!rec.verified) this.sql.exec(`DELETE FROM email_recipients WHERE id = ?`, rec.id); // nothing to confirm, so don't keep it
+      return fail(502, `The confirmation email couldn't be sent: ${reason}`);
+    }
+    return { ok: true as const, status: "confirmation_sent", simulated: false, message: `Check ${email} for a confirmation email. Nothing is sent until you confirm.` };
+  }
+
+  /** What a confirm link would do, for the page that asks the person to press Confirm. */
+  emailConfirmPreview(token: string) {
+    const rec = token ? this.recipient("token", token) : null;
+    if (!rec) return { ok: false as const };
+    const pending = rec.pending ? (JSON.parse(rec.pending) as PendingIntent) : null;
+    return { ok: true as const, email: rec.email, what: pending ? this.describePending(pending) : "", already: !pending && rec.verified === 1 };
+  }
+
+  async emailConfirm(site: string, token: string, origin: string) {
+    this.ensureSeeded(site);
+    this.rememberOrigin(origin);
+    const rec = token ? this.recipient("token", token) : null;
+    if (!rec) return { ok: false as const, message: "This link isn't valid any more. It may have been used, or the address was removed." };
+    const pending = rec.pending ? (JSON.parse(rec.pending) as PendingIntent) : null;
+    if (!pending) return { ok: true as const, message: `${rec.email} is already confirmed.` };
+    this.sql.exec(`UPDATE email_recipients SET verified = 1, pending = NULL WHERE id = ?`, rec.id);
+    if (pending.weekly) this.setSchedule(rec.id, true, pending.day, pending.hour, pending.tz);
+    const parts: string[] = [];
+    if (pending.weekly) parts.push(`You'll get the weekly report ${describeSchedule(pending.day, pending.hour, pending.tz)}`);
+    if (pending.send_now) {
+      const res = await this.deliverReport(site, this.recipient("id", rec.id)!, await this.emailReportData(site), "public");
+      parts.push(res.ok ? "A copy of the current report is on its way" : `The report couldn't be sent just now (${res.error})`);
+    }
+    return { ok: true as const, message: `${rec.email} is confirmed. ${parts.join(". ")}.` };
+  }
+
+  emailUnsubscribePreview(token: string) {
+    const rec = token ? this.recipient("token", token) : null;
+    return rec ? { ok: true as const, email: rec.email } : { ok: false as const };
+  }
+
+  async emailUnsubscribe(site: string, token: string) {
+    const rec = token ? this.recipient("token", token) : null;
+    if (!rec) return { ok: false as const, message: "This link isn't valid any more. The address may already be removed." };
+    this.sql.exec(`DELETE FROM email_recipients WHERE id = ?`, rec.id);
+    this.mailLog("unsubscribe", rec.email, "removed", "Removed with the unsubscribe link in an email", "public");
+    void this.scheduleAlarm();
+    return { ok: true as const, message: `${rec.email} was removed. You won't get any more reports.` };
+  }
+
+  // ----- Administrator -----
+
+  private adminRow(r: RecipientRow) {
+    return {
+      id: r.id, email: r.email, confirmed: r.verified === 1, source: r.source, created_at: r.created_at,
+      weekly_enabled: r.weekly_enabled === 1, day: r.day, hour: r.hour, tz: r.tz,
+      next_run_at: r.weekly_enabled === 1 && r.verified === 1 ? r.next_run_at : null,
+      next_run_local: r.weekly_enabled === 1 && r.verified === 1 && r.next_run_at ? formatLocal(r.next_run_at, r.tz) : null,
+      last_sent_at: r.last_sent_at, last_status: r.last_status, last_error: r.last_error,
+      awaiting: r.pending ? this.describePending(JSON.parse(r.pending) as PendingIntent) : null,
+    };
+  }
+
+  /** Everything the Admin page shows. */
+  adminEmailOverview(site: string, origin: string) {
+    this.ensureSeeded(site);
+    this.rememberOrigin(origin);
+    this.pruneEmail();
+    const env = this.env as MailEnv;
+    const recipients = (this.sql.exec(`SELECT * FROM email_recipients ORDER BY email`).toArray() as unknown as RecipientRow[]).map((r) => this.adminRow(r));
+    const log = this.sql.exec(`SELECT id, ts, recipient, kind, status, detail, via FROM email_log ORDER BY id DESC LIMIT 50`).toArray();
+    return {
+      ok: true as const,
+      site: site.toUpperCase(),
+      mode: mailMode(env),
+      from: env.EMAIL_FROM?.trim() || null,
+      public_signups: this.meta("email_public_signups") !== "0",
+      limits: { max_recipients: MAX_RECIPIENTS, public_emails_per_day: PUBLIC_DAILY_EMAIL_CAP, reports_per_address_per_day: PER_ADDRESS_DAILY_REPORTS },
+      now: Date.now(),
+      recipients,
+      log,
+    };
+  }
+
+  /** The administrator adds an address directly. It is trusted, so no confirmation email. */
+  async adminEmailAdd(site: string, body: Record<string, unknown>, origin: string) {
+    this.ensureSeeded(site);
+    this.rememberOrigin(origin);
+    const email = normalizeEmail(body.email);
+    if (!email) return { ok: false as const, status: 400, error: "Enter a valid email address." };
+    if (this.recipient("email", email)) return { ok: false as const, status: 409, error: `${email} is already on the list.` };
+    const count = this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM email_recipients`).toArray()[0]?.n ?? 0;
+    if (count >= MAX_RECIPIENTS) return { ok: false as const, status: 429, error: `The list is limited to ${MAX_RECIPIENTS} addresses.` };
+    const sched = this.readSchedule(body);
+    if (!sched.ok) return { ok: false as const, status: 400, error: sched.error };
+    this.sql.exec(`INSERT INTO email_recipients (email, token, verified, source, created_at) VALUES (?, ?, 1, 'admin', ?)`, email, this.newToken(), Date.now());
+    const rec = this.recipient("email", email)!;
+    this.setSchedule(rec.id, sched.weekly, sched.day, sched.hour, sched.tz);
+    this.mailLog("admin", email, "added", "Added by the administrator", "admin");
+    return { ok: true as const, recipient: this.adminRow(this.recipient("id", rec.id)!) };
+  }
+
+  private readSchedule(body: Record<string, unknown>, current?: RecipientRow): { ok: true; weekly: boolean; day: number; hour: number; tz: string } | { ok: false; error: string } {
+    const weekly = body.weekly_enabled === undefined ? (current ? current.weekly_enabled === 1 : false) : body.weekly_enabled === true;
+    const day = parseDay(body.day ?? current?.day ?? 1);
+    const hour = validHour(body.hour ?? current?.hour ?? 8);
+    const tz = validTimeZone(body.tz ?? current?.tz ?? "UTC");
+    if (day == null) return { ok: false, error: "Pick a day of the week." };
+    if (hour == null) return { ok: false, error: "Pick an hour from 0 to 23." };
+    if (!tz) return { ok: false, error: "Pick a valid time zone." };
+    return { ok: true, weekly, day, hour, tz };
+  }
+
+  /** Changes one address's weekly settings. */
+  adminEmailUpdate(site: string, id: number, body: Record<string, unknown>) {
+    this.ensureSeeded(site);
+    const rec = this.recipient("id", id);
+    if (!rec) return { ok: false as const, status: 404, error: "That address isn't on the list." };
+    if (!rec.verified) return { ok: false as const, status: 409, error: "This address hasn't confirmed yet. Remove it, or add it yourself to skip the confirmation." };
+    const sched = this.readSchedule(body, rec);
+    if (!sched.ok) return { ok: false as const, status: 400, error: sched.error };
+    this.setSchedule(rec.id, sched.weekly, sched.day, sched.hour, sched.tz);
+    this.mailLog("admin", rec.email, "updated", sched.weekly ? `Weekly: ${describeSchedule(sched.day, sched.hour, sched.tz)}` : "Weekly sending turned off", "admin");
+    return { ok: true as const, recipient: this.adminRow(this.recipient("id", rec.id)!) };
+  }
+
+  async adminEmailSend(site: string, id: number, origin: string) {
+    this.ensureSeeded(site);
+    this.rememberOrigin(origin);
+    const rec = this.recipient("id", id);
+    if (!rec) return { ok: false as const, status: 404, error: "That address isn't on the list." };
+    if (!rec.verified) return { ok: false as const, status: 409, error: "This address hasn't confirmed yet." };
+    const res = await this.deliverReport(site, rec, await this.emailReportData(site), "admin");
+    return res.ok
+      ? { ok: true as const, message: res.mode === "simulated" ? `Simulated: ${rec.email} would have received the report (delivery isn't configured).` : `Report sent to ${rec.email}.`, recipient: this.adminRow(this.recipient("id", id)!) }
+      : { ok: false as const, status: 502, error: res.error };
+  }
+
+  adminEmailRemove(site: string, id: number) {
+    this.ensureSeeded(site);
+    const rec = this.recipient("id", id);
+    if (!rec) return { ok: false as const, status: 404, error: "That address isn't on the list." };
+    this.sql.exec(`DELETE FROM email_recipients WHERE id = ?`, id);
+    this.mailLog("admin", rec.email, "removed", "Removed by the administrator", "admin");
+    void this.scheduleAlarm();
+    return { ok: true as const };
+  }
+
+  adminEmailSettings(site: string, body: Record<string, unknown>) {
+    this.ensureSeeded(site);
+    if (typeof body.public_signups !== "boolean") return { ok: false as const, status: 400, error: "public_signups must be true or false." };
+    this.setMeta("email_public_signups", body.public_signups ? "1" : "0");
+    return { ok: true as const, public_signups: body.public_signups };
   }
 
   // ---------- SLA settings ----------
