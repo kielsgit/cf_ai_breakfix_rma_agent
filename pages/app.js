@@ -47,6 +47,12 @@ function connect() {
       state = msg.state;
       clockOffset = state.now - Date.now();
       renderAll();
+    } else if (msg.type === "limited") {
+      // Over the chat rate limit: a notice for this browser only (the server stored nothing).
+      removeThinking();
+      thinking = false;
+      notices.push({ role: "assistant", kind: "chat", ts: Date.now(), content: msg.message, notice: true });
+      renderMessages();
     } else if (msg.type === "error") {
       setSlaStatus(msg.error, true);
     } else if (msg.type === "message") {
@@ -65,10 +71,12 @@ function send(payload) {
 
 // ---------- Chat ----------
 
+const notices = []; // messages only this browser sees, such as the rate-limit pause; kept for a minute
+
 function appendMessage(m) {
   const box = $("messages");
   const div = document.createElement("div");
-  div.className = `msg ${m.kind === "step" ? "step" : m.role}`;
+  div.className = `msg ${m.kind === "step" ? "step" : m.role}${m.notice ? " notice" : ""}`;
   div.innerHTML = `${esc(m.content)}<span class="ts">${m.kind === "step" ? "workflow · " : ""}${time(m.ts)}</span>`;
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
@@ -101,6 +109,8 @@ function renderMessages() {
     });
   }
   state.messages.forEach(appendMessage);
+  while (notices.length && Date.now() - notices[0].ts > 60_000) notices.shift();
+  notices.forEach(appendMessage);
   // A state update from another repair re-renders the chat; keep the indicator if a reply is still due.
   if (thinking) showThinking();
 }

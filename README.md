@@ -23,6 +23,26 @@ Production hardware availability depends on how fast a failed server goes from "
 - **Validation before closeout**: a failed validation loops back once, then escalates to vendor engineering.
 - **Metrics computed in code**: availability, MTTR, and SLA breaches are calculated from the records, never estimated by the LLM.
 
+## What this means for a data center operations team
+
+The gaps are familiar in any large operation: nobody can see where a failed server is stuck, vendors are managed by memory and email, and the same repair process has run unchanged for years. This is what the tool changes, and how you would know it worked.
+
+| The gap | What the tool does about it | The number to watch |
+|---|---|---|
+| **Repairs are invisible between "down" and "back in service."** The state lives in chat threads, tickets, and vendor emails. | One record per repair, tied to the DCIM asset, with a timestamped trail. Everyone on the site sees open repairs, stage, owner, and the SLA clock update live, and **Locate in rack** takes a technician to the exact U position. | Open repairs by stage, with SLA time left |
+| **Vendors are held to promises nobody measured.** | Every waiting stage (vendor part delivery, on-site replacement, validation) has its own SLA. The weekly report ends in a **vendor scorecard**: repairs per 100 devices, RMAs on time and late, average part delivery, MTTR, and a rating. | RMA on-time rate and average part delivery, per vendor |
+| **Breaches are found after the fact.** | A warning goes out at 75% of a stage's SLA, so most breaches never happen. A breach escalates to the person who can act (the vendor's account team, or the site lead) and the workflow keeps going. Pages are reserved for urgent events, and close themselves when the repair is fixed. | SLA breaches per week, by stage and vendor |
+| **Spare-or-RMA is decided ad hoc.** | The agent uses an on-site spare when one exists and opens an RMA when it does not (a part on backorder goes straight to RMA). **Repairs by part** and **spares on site** show what to stock before the next failure. | Repairs by part; parts at zero spares |
+| **Weekly reviews are hand-built, and leadership cannot tell which numbers to trust.** | One click produces the weekly business review (availability, time to repair, repairs by part, SLA by vendor) or an ad-hoc range, exported to CSV or Google Sheets or emailed on a schedule. **Code computes every figure; the AI only writes the summary, and the summary is checked against the numbers.** If it cites one that is not in the data, the report falls back to a plain template. | Availability and MTTR, computed from the records, never estimated |
+| **Process knowledge sits in a few heads.** | The repair path is explicit and the same on every site: verify the asset, spare or RMA, wait for the part, replace, validate (a failed validation loops back once, then escalates to vendor engineering). Each repair keeps its audit trail. | Escalations per vendor |
+
+**What it is not.** It is a working reference build on mock data for three fictional sites, not a replacement for a DCIM, a ticketing system, or vendor portals. The agent reads the DCIM record and does not write back to it, and vendor RMAs are simulated. The design choices that matter for a real rollout are already in place: the AI never decides a number, every waiting stage runs in a workflow with a timeout, and every notification is written to an outbox before it is delivered, with retries.
+
+**How I would roll it out.**
+1. **Read-only first.** Sync assets from the DCIM (dcTrack or NetBox) on a schedule and run the agent beside the current process for one site, so its availability and MTTR can be compared with the numbers the team already trusts.
+2. **Close the loop with vendors.** Open RMAs through vendor APIs or the vendor mailbox, pull part tracking, and set contractual SLAs per vendor instead of one target per stage.
+3. **Then scale.** Put the UI behind Cloudflare Access with per-site roles, and add sites one at a time. Each site is its own Durable Object, so one site's load or outage does not touch another's.
+
 ## How it meets the assignment
 
 | Requirement | Implementation |
@@ -250,10 +270,10 @@ SLA targets start at 5 minutes for part delivery and 10 minutes each for replace
 |---|---|---|
 | GET (WebSocket) | `/api/sites/:site/ws` | Real-time chat and state. Send `{"type":"chat","text":"..."}` or `{"type":"action","repairId":"R-0004","event":"part_replaced"}`. |
 | GET | `/api/sites/:site/state` | Current site state as JSON. |
-| POST | `/api/sites/:site/chat` | `{"text":"..."}`, returns the agent's reply. Handy for testing with curl. |
+| POST | `/api/sites/:site/chat` | `{"text":"..."}`, returns the agent's reply. Handy for testing with curl. Over the per-site rate limit it returns 429 with a `Retry-After` header and `limited: true`. |
 | POST | `/api/sites/:site/dcim` | `{"source":"...","items":[...]}` or a bare list of dcTrack-style items. Validates, then replaces the site's device records. |
 | POST | `/api/sites/:site/sla` | `{"awaiting_part":240,"awaiting_replacement":120,"awaiting_validation":60}` in minutes (1 to 10080). Same as the SLA settings panel. |
-| POST | `/api/sites/:site/report` | With no body: the weekly report (last 7 days). With `{"from":"2026-12-01","to":"2026-12-10"}` (UTC dates, up to 366 days): an ad-hoc report. Returns `report` (all numbers), `summary`, `summary_source` (`llm` or `template`), and `markdown`. |
+| POST | `/api/sites/:site/report` | With no body: the weekly report (last 7 days). With `{"from":"2026-12-01","to":"2026-12-10"}` (UTC dates, up to 366 days): an ad-hoc report. Returns `report` (all numbers), `summary`, `summary_source` (`llm` or `template`), and `markdown`; 429 with `Retry-After` when the AI summary is requested too often. |
 | GET | `/api/sites/:site/report.csv` | The report figures as a spreadsheet file, with no AI call. Query: `from` and `to` (UTC dates; omit both for the last 7 days), `section` (`all`, `summary`, `parts`, `sla`, `vendors`, `repairs`), `format` (`csv` or `tsv`), `download=1` to send it as a file. Use it from Google Sheets with `=IMPORTDATA("https://<your-worker>/api/sites/SEA04/report.csv?section=vendors")`. |
 | POST | `/api/sites/:site/email-reports` | Email the report: `{"email","weekly":true,"day":1,"hour":8,"tz":"America/Los_Angeles","send_now":true}` (`day` 0 = Sunday). With live delivery a new address gets a confirmation email first. |
 | GET, POST | `/api/sites/:site/email-reports/confirm?token=` and `/unsubscribe?token=` | The links in emails: a page with a button; the POST does the action. |
@@ -266,7 +286,7 @@ Workflow events: `part_received`, `part_replaced`, `validation_result` (`{"passe
 ## Tests
 
 ```bash
-npm test          # Vitest: DCIM import validation, asset matching, intent checks, metrics, SLA math, notification routing, report calculations, the summary number check, and CSV and TSV export
+npm test          # Vitest: the chat and report rate limits, DCIM import validation, asset matching, intent checks, metrics, SLA math, notification routing, report calculations, the summary number check, and CSV and TSV export
 npm run typecheck
 ```
 
@@ -295,7 +315,7 @@ PROMPTS.md       AI-assisted development prompt history
 
 ## Limitations and next steps
 
-- The chat, SLA settings, and Reset demo are open to anyone with the link, so reviewers can try everything; only the DCIM import is protected (by `ADMIN_TOKEN`). A production version would sit behind Cloudflare Access with per-site roles.
+- The chat, SLA settings, and Reset demo are open to anyone with the link, so reviewers can try everything; only the DCIM import is protected (by `ADMIN_TOKEN`). The two calls that use Workers AI are rate-limited per site so the demo cannot use up the AI quota or be drowned out: 10 chat messages a minute and 100 an hour, and 6 AI report summaries a minute and 40 an hour. Over the limit, the sender is told how long to wait, and the message is not stored or sent to the AI. The caps are set by `CHAT_PER_MINUTE` and `CHAT_PER_HOUR` (Worker variables); the CSV export and the weekly emails are not limited. A production version would sit behind Cloudflare Access with per-site roles.
 - Vendor RMAs are simulated. Next step: open RMAs through vendor APIs and pull tracking for the part.
 - SLA targets are per site and per stage, so the vendor scorecard rates every vendor against the same part delivery target. Next step: per-vendor contract SLAs (for example 4-hour onsite versus next business day), stored with each repair so the scorecard stays correct when contracts change.
 - Google Sheets export is by paste or `IMPORTDATA` link. Next step: Google sign-in (OAuth) so the agent creates and updates a Sheet in the user's own Drive, with the sheet link posted to Slack.

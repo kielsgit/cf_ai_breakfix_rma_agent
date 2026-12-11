@@ -37,8 +37,9 @@ export default {
         if (request.method !== "POST") return json({ error: "POST required" }, 405);
         const body = (await request.json().catch(() => ({}))) as { text?: string };
         if (!body.text?.trim()) return json({ error: "text is required" }, 400);
-        const reply = await stub.chat(site, body.text.trim().slice(0, 1000));
-        return json({ reply });
+        const res = await stub.chatRequest(site, body.text.trim().slice(0, 1000));
+        if (res.limited) return json({ reply: res.reply, limited: true, retry_after_s: res.retry_after_s }, 429, { "Retry-After": String(res.retry_after_s) });
+        return json({ reply: res.reply });
       }
       case "sla": {
         if (request.method !== "POST") return json({ error: "POST required" }, 405);
@@ -63,7 +64,8 @@ export default {
         if (request.method !== "POST") return json({ error: "POST required" }, 405);
         // No body (or no dates) is the weekly report; {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} is an ad-hoc report.
         const body = (await request.json().catch(() => ({}))) as { from?: unknown; to?: unknown } | null;
-        const result = await stub.report(site, { from: body?.from, to: body?.to });
+        const result = await stub.publicReport(site, { from: body?.from, to: body?.to });
+        if ("limited" in result) return json(result, 429, { "Retry-After": String(result.retry_after_s) });
         return json(result, result.ok ? 200 : 400);
       }
       case "report.csv": {

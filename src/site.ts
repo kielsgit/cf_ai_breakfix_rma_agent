@@ -3,6 +3,7 @@
 // audit trail, and chat history. It also hosts the real-time chat over WebSockets and starts and
 // signals the repair Workflows.
 import { DurableObject } from "cloudflare:workers";
+import { checkLimit, chatRules, longestWindow, REPORT_RULES, waitText, type Rule } from "./ratelimit";
 import { DEMO_LAYOUT_VERSION, seedHistoryFor, seedSparesFor, seedAssets } from "./data";
 import { importDcim } from "./dcim";
 import { rackUnitsFor } from "./sites";
@@ -150,6 +151,9 @@ export class SiteAgent extends DurableObject<Env> {
         pending TEXT, source TEXT, created_at INTEGER, confirmation_sent_at INTEGER, next_run_at INTEGER,
         last_sent_at INTEGER, last_status TEXT, last_error TEXT, attempts INTEGER DEFAULT 0)`,
       `CREATE TABLE IF NOT EXISTS email_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, recipient TEXT, kind TEXT, status TEXT, detail TEXT, via TEXT)`,
+      // Calls that cost Workers AI neurons, for the per-site rate limit. Not dropped by "Reset demo", or a reset would be a way around it.
+      `CREATE TABLE IF NOT EXISTS rate_events (bucket TEXT NOT NULL, ts INTEGER NOT NULL)`,
+      `CREATE INDEX IF NOT EXISTS rate_events_bucket ON rate_events (bucket, ts)`,
       // Outbox: every notification is written here first, then delivered; failed deliveries retry from the alarm.
       `CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, repair_id TEXT, event TEXT,
         channel TEXT, audience TEXT, urgency TEXT, message TEXT, action TEXT, status TEXT, attempts INTEGER DEFAULT 0,
@@ -405,7 +409,11 @@ export class SiteAgent extends DurableObject<Env> {
     } catch {
       return;
     }
-    if (msg.type === "chat" && msg.text?.trim()) await this.chat(site, msg.text.trim().slice(0, 1000));
+    if (msg.type === "chat" && msg.text?.trim()) {
+      const res = await this.chatRequest(site, msg.text.trim().slice(0, 1000));
+      // Over the limit: tell only the sender. Nothing is stored or shown to the other people watching the site.
+      if (res.limited) ws.send(JSON.stringify({ type: "limited", message: res.reply, retry_after_s: res.retry_after_s }));
+    }
     if (msg.type === "set_sla" && msg.targets) {
       const result = this.setSlaTargets(site, msg.targets);
       if (!result.ok) ws.send(JSON.stringify({ type: "error", error: result.error }));
@@ -993,6 +1001,52 @@ export class SiteAgent extends DurableObject<Env> {
     if (changes.length) this.say(`SLA targets updated: ${changes.join("; ")}. New targets apply to stages that start from now on.`, "step");
     this.broadcastState(site);
     return { ok: true, sla_targets: this.slaTargets() };
+  }
+
+  // ---------- Rate limit ----------
+
+  /**
+   * Counts one call against a bucket of this site. Returns how long to wait when the bucket is full; a refused
+   * call is not counted, so waiting out the window is enough.
+   */
+  private takeRate(bucket: string, rules: Rule[]): { ok: true } | { ok: false; retryAfterMs: number } {
+    const now = Date.now();
+    this.sql.exec(`DELETE FROM rate_events WHERE bucket = ? AND ts <= ?`, bucket, now - longestWindow(rules));
+    const calls = this.sql.exec<{ ts: number }>(`SELECT ts FROM rate_events WHERE bucket = ?`, bucket).toArray().map((r) => r.ts);
+    const verdict = checkLimit(calls, now, rules);
+    if (verdict.ok) this.sql.exec(`INSERT INTO rate_events (bucket, ts) VALUES (?, ?)`, bucket, now);
+    return verdict;
+  }
+
+  private chatLimitMessage(site: string, retryAfterMs: number) {
+    return `${site.toUpperCase()} is getting a lot of messages right now, so I'm pausing to keep the demo available for everyone. Please try again in ${waitText(retryAfterMs)}.`;
+  }
+
+  /**
+   * One chat message from a person, checked against the site's rate limit first. A message over the limit is not
+   * stored, not sent to the AI, and not added to the conversation: the sender is told how long to wait.
+   */
+  async chatRequest(site: string, text: string): Promise<{ limited: false; reply: string } | { limited: true; reply: string; retry_after_s: number }> {
+    this.ensureSeeded(site);
+    const env = this.env as Env & { CHAT_PER_MINUTE?: string; CHAT_PER_HOUR?: string };
+    const verdict = this.takeRate("chat", chatRules(env.CHAT_PER_MINUTE, env.CHAT_PER_HOUR));
+    if (!verdict.ok) return { limited: true, reply: this.chatLimitMessage(site, verdict.retryAfterMs), retry_after_s: Math.ceil(verdict.retryAfterMs / 1000) };
+    return { limited: false, reply: await this.chat(site, text) };
+  }
+
+  /** The report with its AI summary, for a person pressing the button. The weekly emails use `report` directly and are not counted. */
+  async publicReport(site: string, opts: { from?: unknown; to?: unknown } = {}) {
+    this.ensureSeeded(site);
+    const verdict = this.takeRate("report", REPORT_RULES);
+    if (!verdict.ok) {
+      return {
+        ok: false as const,
+        limited: true as const,
+        retry_after_s: Math.ceil(verdict.retryAfterMs / 1000),
+        error: `Reports for ${site.toUpperCase()} are being requested very often. Please try again in ${waitText(verdict.retryAfterMs)}. The CSV export has no limit.`,
+      };
+    }
+    return this.report(site, opts);
   }
 
   // ---------- The agent ----------
