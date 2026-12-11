@@ -68,20 +68,32 @@ flowchart TD
 
 ![Rack elevations](docs/elevations.png)
 
-The asset records, and the rack elevations drawn from them, come from a dcTrack-style DCIM export (`src/dcim.ts`). Each device carries the DCIM fields **Name**, **Class**, **Serial Number**, **IP Address**, **Hostname**, **Cabinet**, **U Position**, **RU Height**, **Make**, **Model**, and **Warranty End**. The demo site starts from a mock export (`mockDcimExport` in `src/data.ts`) that goes through the same importer as a real one.
+The asset records, and the rack elevations drawn from them, come from a dcTrack-style DCIM export (`src/dcim.ts`). Each device carries the DCIM fields **Name**, **Class**, **Row**, **Serial Number**, **IP Address**, **Hostname**, **Cabinet**, **U Position**, **RU Height**, **Make**, **Model**, and **Warranty End**. The demo site starts from a mock export (`mockDcimExport` in `src/data.ts`) that goes through the same importer as a real one.
 
-**The demo pod is a hybrid layout** in four 48 RU cabinets, 50 devices:
+**The demo site is a 20-cabinet hall** (48 RU each, 239 devices) in two rows, laid out the way a production site grows:
 
-| Cabinet | Role | Devices |
-|---|---|---|
-| SEA04-R10 | GPU compute | 4x NVIDIA DGX H100 (8U); Arista 7050CX3 ToR, NVIDIA QM9700 InfiniBand leaf, Arista 7010TX management switch, fiber patch panel; Lantronix console server |
-| SEA04-R11 | GPU compute | 4x Supermicro SYS-821GE-TNHR 8-GPU H100 servers (8U); same network stack |
-| SEA04-R12 | CPU compute | 14x Dell PowerEdge R760 (2U); ToR, management switch, patch panel |
-| SEA04-R13 | Storage and management | 2x QM9700 InfiniBand spines, 2x Arista Ethernet spines, management switch, Raritan KVM, console server, 4x Dell R7625 NVMe storage servers, 2x Dell R760 head nodes, 2 patch panels |
+| Row | Cabinets | Role | Devices |
+|---|---|---|---|
+| A | R01 | Network core | 8 fiber patch panels, 2 Arista core switches, management switch, Raritan KVM, Lantronix console |
+| A | R02-R05 | CPU compute | 14x Dell PowerEdge R760 (2U) each; R02-R03 are the oldest batch, out of warranty |
+| A | R06 | Storage | 8x Dell PowerEdge R7625 NVMe (2U) |
+| A | R07-R10 | GPU pod 1 | 4x NVIDIA DGX H100 (8U) each: 16 DGX, 128 GPUs |
+| B | R11, R14-R16 | GPU pod 2 | 4x Supermicro SYS-821GE-TNHR 8-GPU H100 (8U) each: 16 servers, 128 GPUs |
+| B | R12 | CPU compute | 14x Dell R760 |
+| B | R13 | Storage and management | 2x QM9700 InfiniBand spines, 2x Arista Ethernet spines, management switch, KVM, console, 4x R7625 NVMe, 2x R760 head nodes |
+| B | R17-R18 | CPU compute | Newest racks, still being filled: 10x Dell R760 each |
+| B | R19 | Storage | 8x Dell R7625 NVMe |
+| B | R20 | Expansion | Network and console in place, 2 head nodes, the rest reserved |
 
-The site also starts with six closed repairs from the last month, one on each kind of device in the pod (a DGX GPU RMA where the vendor missed its delivery SLA, an InfiniBand leaf optic, an NVMe drive in a storage server, a DIMM in a CPU server, a fan in a Supermicro GPU server, and a head node power supply RMA), so **Recently closed** and MTTR are meaningful on first load. Each closed repair shows the device's DCIM Name and class, the symptom, make and model, spare or RMA number, time to repair, and any SLA it missed.
+Every compute, GPU, and storage cabinet has its top-of-rack network at the top: a fiber patch panel, an Arista ToR, an NVIDIA QM9700 InfiniBand leaf in GPU cabinets, and an Arista management switch.
+
+The site also starts with six closed repairs from the last month, spread across the hall and one on each kind of device (a DGX GPU RMA in R08 where the vendor missed its delivery SLA, an InfiniBand leaf optic in R10, an NVMe drive in R13, a DIMM in R03, a fan in a Supermicro GPU server in R15, and a head node power supply RMA in R13), so **Recently closed** and MTTR are meaningful on first load. Each closed repair shows the device's DCIM Name and class, the symptom, make and model, spare or RMA number, time to repair, and any SLA it missed.
 
 Device classes (DCIM **Class**): GPU Server, Server, Storage, Network, Management, and Passive. Passive items such as patch panels have no hostname or IP, can't be opened as repairs, and don't count toward availability. Makes and models are real products used to make the layout realistic; serials, names, and IPs are fictional.
+
+- **All 20 cabinets in one scrolling strip, grouped by row.** Scroll sideways (trackpad, shift and mouse wheel, or the arrow buttons), or pick a cabinet from **Jump to**; the strip shows which cabinets are in view, and keeps its place when updates arrive. Each open repair has **Locate in rack**, which scrolls to the device and flashes it.
+
+![Row B of the rack elevations](docs/elevations-row-b.png)
 
 - **48 RU cabinets**, with RU numbers up the left side (1 at the bottom). Each device sits at its U Position and spans its RU Height; empty RUs show as open slots. Each cabinet is labeled with its role (GPU compute, CPU compute, storage and management).
 - **Color shows the device class** (GPU, CPU, storage, network, management, passive); a thick amber or red left edge and a dot show a device in repair or down.
@@ -196,7 +208,7 @@ src/llm.ts       Workers AI prompts, JSON schema, and the offline fallback parse
 src/notify.ts    Notification routing rules and 75% warning timing (unit tested)
 src/dcim.ts      DCIM export import and validation: fields, 48 RU limit, overlaps (unit tested)
 src/logic.ts     Deterministic logic and metrics (unit tested)
-src/data.ts      Mock DCIM export for a hybrid pod (50 devices, 4 cabinets), spares, and repair history
+src/data.ts      Mock DCIM export for a 20-cabinet, two-row site (239 devices), spares, and repair history
 pages/           Chat UI (Cloudflare Pages)
 test/            Vitest unit tests
 PROMPTS.md       AI-assisted development prompt history

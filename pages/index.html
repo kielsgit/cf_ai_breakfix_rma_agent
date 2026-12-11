@@ -70,7 +70,15 @@
         <span id="dcim-source" class="hint"></span>
       </div>
       <div class="rack-view">
-        <div id="racks" class="racks"></div>
+        <div class="rack-scroller">
+          <div class="rack-nav">
+            <button type="button" id="rack-prev" class="secondary small" aria-label="Scroll cabinets left">&larr;</button>
+            <button type="button" id="rack-next" class="secondary small" aria-label="Scroll cabinets right">&rarr;</button>
+            <span id="rack-range" class="hint" aria-live="polite"></span>
+            <label class="jump">Jump to <select id="rack-jump" aria-label="Jump to cabinet"></select></label>
+          </div>
+          <div id="racks" class="racks" tabindex="0" aria-label="Cabinets; scroll sideways to see all"></div>
+        </div>
         <aside class="rack-controls">
           <label for="rack-label">Device label</label>
           <select id="rack-label">

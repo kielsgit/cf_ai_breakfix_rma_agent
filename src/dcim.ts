@@ -10,6 +10,7 @@ export const RACK_UNITS = 48;
 export interface DcimItem {
   "Name": string;
   "Class"?: string; // GPU Server, Server, Storage, Network, Management, or Passive (default Server)
+  "Row"?: string | null; // the row or aisle the cabinet is in, e.g. A
   "Serial Number": string;
   "IP Address"?: string | null;
   "Hostname"?: string | null; // required except for Passive items such as patch panels
@@ -66,6 +67,7 @@ export function importDcim(items: unknown, site: string): DcimImport {
     const serial = str(item["Serial Number"]).toUpperCase();
     const hostname = str(item["Hostname"]).toLowerCase();
     const cabinet = str(item["Cabinet"]);
+    const row = str(item["Row"]).toUpperCase();
     const make = str(item["Make"]);
     const model = str(item["Model"]);
     const ip = str(item["IP Address"]) || null;
@@ -76,6 +78,7 @@ export function importDcim(items: unknown, site: string): DcimImport {
 
     const required: [string, string][] = [["Name", name], ["Serial Number", serial], ["Cabinet", cabinet], ["Make", make], ["Model", model]];
     if (kind !== "passive") required.push(["Hostname", hostname]); // patch panels have no hostname
+    if (row.length > 20) errors.push(`${label.slice(0, 40)}: Row longer than 20 characters.`);
     const tooLong = ([["Name", name], ["Serial Number", serial], ["Hostname", hostname], ["Cabinet", cabinet], ["Make", make], ["Model", model]] as const)
       .filter(([, v]) => v.length > MAX_FIELD_LENGTH).map(([k]) => k);
     if (tooLong.length) errors.push(`${label.slice(0, 40)}: ${tooLong.join(", ")} longer than ${MAX_FIELD_LENGTH} characters.`);
@@ -106,7 +109,7 @@ export function importDcim(items: unknown, site: string): DcimImport {
       }
     }
     if (rack != null && u != null && height != null && kind) {
-      assets.push({ serial, hostname, kind, name, ip, rack, u, height, model, vendor: make, status: "in_service", warranty_end: warranty });
+      assets.push({ serial, hostname, kind, name, ip, rack, row, u, height, model, vendor: make, status: "in_service", warranty_end: warranty });
     }
   });
 

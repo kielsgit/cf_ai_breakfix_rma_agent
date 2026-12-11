@@ -212,3 +212,14 @@ Between the build and the next change, I asked the AI for help deploying, in a s
 7. **"Thinking…" disappeared** when another repair's update re-rendered the chat, and **model replies had no length cap**; both fixed.
 
 **Checks:** 47 unit tests (2 new for these fixes); a 29-check end-to-end regression of every feature against `wrangler dev`, including the SLA warning and breach, validation retry and escalation, page auto-resolve, and DCIM import with and without the token; and a 26-check browser regression at desktop and phone widths with no console errors. All passed.
+
+## 18. A 20-cabinet site
+
+> Add a total of 20 racks to the demo. These racks have the same type of equipment as the current, but make sense and mimic a production type environment. the user can scroll right or left to see the other racks hosted in this same site. the data is coming from DCIM data. The number of racks in the DCIM data is 20 racks.
+
+**Result:** The AI rebuilt the mock DCIM export as a 20-cabinet hall in two rows (239 devices), keeping cabinets R10-R13 as they were so the demo prompts still work:
+
+1. **Layout** (`src/data.ts`): Row A has a network core cabinet (fiber patch panels, core switches, KVM, console), four CPU cabinets (the two oldest out of warranty), a storage cabinet, and GPU pod 1 (four DGX H100 cabinets). Row B has GPU pod 2 (four Supermicro 8-GPU cabinets around the existing CPU and storage cabinets), two newer CPU cabinets still being filled, a storage cabinet, and an expansion cabinet. Every compute, GPU, and storage cabinet has its top-of-rack network at the top. Serial numbers are now stable by cabinet and U, spares are sized for a 20-cabinet site, and the seeded repair history is spread across the hall.
+2. **DCIM**: a new optional **Row** field. Live demo sites move to the new layout on their next load when no repair is open.
+3. **Rack view** (`pages/`): one horizontally scrolling strip grouped by row, with sticky row labels, arrow buttons, a **Jump to** menu, a "Showing R05 to R09 of 20" indicator, and scroll position kept when updates arrive. Each open repair has **Locate in rack**, which scrolls to the device and flashes it. Cabinet roles now include Network core, Storage, and "room to grow".
+4. **Checks**: 47 unit tests (updated for 239 devices and 20 cabinets); a 16-check browser test of the scrolling view (rows, arrows, jump menu, range indicator, scroll kept across updates, Locate, class highlight across the site, phone width), which caught the left arrow staying enabled at the first cabinet because of scroll snapping, row labels that didn't stay visible, and names truncated by the longer cabinet numbers, all fixed; the 29-check end-to-end and 26-check interface regressions, all passing; and an upgrade test from the deployed version.

@@ -85,7 +85,24 @@ main { display: grid; grid-template-columns: minmax(320px, 2fr) 3fr; gap: 16px; 
 .rack-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .rack-view { display: grid; grid-template-columns: 1fr 150px; gap: 12px; align-items: start; }
 @media (max-width: 1100px) { .rack-view { grid-template-columns: 1fr; } }
-.racks { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+.rack-scroller { min-width: 0; } /* lets the cabinet strip scroll inside the grid column */
+.rack-nav { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
+.rack-nav .jump { margin-left: auto; font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+.rack-nav select { font: inherit; font-size: 12px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; max-width: 230px; }
+.racks {
+  position: relative; display: flex; gap: 14px; overflow-x: auto; overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity; padding: 0 2px 10px; scrollbar-width: thin;
+}
+.racks:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.row-group { display: flex; flex-direction: column; gap: 6px; }
+/* Sticky needs the label narrower than its row, so it doesn't stretch; it then stays visible while the row scrolls by. */
+.row-label { position: sticky; left: 0; align-self: flex-start; padding: 0 6px; font-size: 12px; font-weight: 700; color: var(--ink); white-space: nowrap; background: var(--bg); z-index: 4; }
+.row-label span { font-weight: 500; color: var(--muted); }
+.row-racks { display: flex; gap: 8px; padding: 6px; border-radius: 10px; background: #f2f4f7; }
+.racks .rack { flex: 0 0 168px; scroll-snap-align: start; }
+.dev.flash { animation: flash 1.4s ease-out 2; z-index: 3; }
+@keyframes flash { 0%, 100% { box-shadow: 0 0 0 2px var(--accent); } 50% { box-shadow: 0 0 0 5px rgba(243, 128, 32, .35); } }
+.locate { margin-left: 8px; font-size: 12px; }
 .rack { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 8px 6px; }
 .rack-title { font-size: 12px; font-weight: 600; margin-bottom: 6px; display: flex; justify-content: space-between; }
 .rack-title span { color: var(--muted); font-weight: 500; }

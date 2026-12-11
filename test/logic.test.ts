@@ -26,12 +26,15 @@ function repair(over: Partial<Repair>): Repair {
 }
 
 describe("seed data", () => {
-  it("builds a hybrid pod: 50 devices in 4 cabinets, unique serials, hostnames on everything but patch panels", () => {
-    expect(assets).toHaveLength(50);
-    expect(new Set(assets.map((a) => a.serial)).size).toBe(50);
+  it("builds a 20-cabinet site in two rows: unique serials, hostnames on everything but patch panels", () => {
+    expect(assets).toHaveLength(239);
+    expect(new Set(assets.map((a) => a.rack)).size).toBe(20);
+    expect(new Set(assets.map((a) => a.serial)).size).toBe(239);
     const active = assets.filter((a) => a.kind !== "passive");
-    expect(active).toHaveLength(45);
-    expect(new Set(active.map((a) => a.hostname)).size).toBe(45);
+    expect(active).toHaveLength(211);
+    expect(new Set(active.map((a) => a.hostname)).size).toBe(211);
+    expect(new Set(assets.filter((a) => a.rack <= 10).map((a) => a.row))).toEqual(new Set(["A"]));
+    expect(new Set(assets.filter((a) => a.rack > 10).map((a) => a.row))).toEqual(new Set(["B"]));
     expect(assets.filter((a) => a.kind === "passive").every((a) => a.hostname === "")).toBe(true);
     const kinds = (rack: number) => new Set(assets.filter((a) => a.rack === rack).map((a) => a.kind));
     expect(kinds(10)).toEqual(new Set(["passive", "network", "gpu", "management"]));
@@ -45,7 +48,8 @@ describe("findAsset", () => {
     expect(findAsset(assets, { hostname: "SEA04-R12-U18" })?.rack).toBe(12);
   });
   it("matches by serial", () => {
-    expect(findAsset(assets, { serial: "sn-sea040001" })?.hostname).toBe("sea04-r10-con01");
+    expect(findAsset(assets, { serial: "sn-sea041009" })?.hostname).toBe("sea04-r10-con01");
+    expect(findAsset(assets, { hostname: "sea04-r01-core01" })?.kind).toBe("network");
   });
   it("matches a U position inside a multi-U GPU server", () => {
     // DGX H100s are 8U; the one at U10 occupies U10-U17, so U14 is the same server.

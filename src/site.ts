@@ -117,7 +117,7 @@ export class SiteAgent extends DurableObject<Env> {
         /* column already exists */
       }
     }
-    for (const col of [`name TEXT`, `ip TEXT`, `kind TEXT`]) {
+    for (const col of [`name TEXT`, `ip TEXT`, `kind TEXT`, `row TEXT`]) {
       try {
         this.sql.exec(`ALTER TABLE assets ADD COLUMN ${col}`);
       } catch {
@@ -217,17 +217,18 @@ export class SiteAgent extends DurableObject<Env> {
 
   private insertAsset(a: Asset) {
     this.sql.exec(
-      `INSERT INTO assets (serial, hostname, rack, u, height, model, vendor, status, warranty_end, name, ip, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      a.serial, a.hostname || null, a.rack, a.u, a.height, a.model, a.vendor, a.status, a.warranty_end, a.name, a.ip, a.kind,
+      `INSERT INTO assets (serial, hostname, rack, u, height, model, vendor, status, warranty_end, name, ip, kind, row) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      a.serial, a.hostname || null, a.rack, a.u, a.height, a.model, a.vendor, a.status, a.warranty_end, a.name, a.ip, a.kind, a.row || null,
     );
   }
 
   private assets(): Asset[] {
-    const rows = this.sql.exec(`SELECT * FROM assets ORDER BY rack, u`).toArray() as unknown as (Asset & { hostname: string | null; kind: Asset["kind"] | null; name: string | null })[];
+    const rows = this.sql.exec(`SELECT * FROM assets ORDER BY rack, u`).toArray() as unknown as (Asset & { hostname: string | null; kind: Asset["kind"] | null; name: string | null; row: string | null })[];
     // Records from before Class, Name, and IP were tracked get safe defaults until the next import or reset.
     return rows.map((a) => ({
       ...a,
       hostname: a.hostname ?? "",
+      row: a.row ?? "",
       name: a.name ?? (a.hostname ?? a.serial).toUpperCase(),
       kind: a.kind ?? (/H100|A100|GPU/i.test(a.model) ? "gpu" : "compute"),
     }));

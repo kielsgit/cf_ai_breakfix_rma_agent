@@ -27,6 +27,7 @@ export interface Asset {
   name: string; // the DCIM "Name" field
   ip: string | null; // management IP address
   rack: number;
+  row: string; // the DCIM Row of the cabinet, empty if not given
   u: number;
   height: number;
   model: string;

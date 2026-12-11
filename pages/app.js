@@ -147,7 +147,7 @@ function renderRepairs() {
           const timeline = r.events.map((e) => `<li><span>${time(e.ts)}</span>${esc(e.message)}</li>`).join("");
           return `<div class="repair ${(r.sla && r.sla.breached) || (r.breached || []).length ? "breached" : ""}">
             <div class="repair-head">
-              <div><b>${r.id}</b> ${esc(r.hostname)}
+              <div><b>${r.id}</b> ${esc(r.hostname)}<button type="button" class="linkish locate" data-locate="${esc(r.hostname)}">Locate in rack</button>
                 <span class="tag">${r.part.toUpperCase()}</span>
                 <span class="tag stage">${pretty(r.stage)}</span>
                 ${r.path ? `<span class="tag ${r.path}">${r.path === "rma" ? `RMA ${esc(r.rma_number)}` : "on-site spare"}</span>` : ""}
@@ -191,12 +191,15 @@ const KIND_LABELS = { gpu: "GPU server", compute: "CPU server", storage: "Storag
 const labelValue = (d, field) => (field === "make" ? d.vendor : d[field]) || "";
 
 /** What a cabinet is for, from the devices in it. */
-function cabinetRole(devices) {
+function cabinetRole(devices, units) {
   const has = (k) => devices.some((d) => d.kind === k);
+  const count = (k) => devices.filter((d) => d.kind === k).length;
+  const used = devices.reduce((n, d) => n + d.height, 0);
   if (has("gpu")) return "GPU compute";
-  if (has("storage")) return "Storage and management";
+  if (has("storage")) return has("management") ? "Storage and management" : "Storage";
   if (has("compute")) return "CPU compute";
-  return "Network and management";
+  if (count("passive") >= 4) return "Network core";
+  return used < units / 4 ? "Network and management · room to grow" : "Network and management";
 }
 let labelField = "name";
 try {
@@ -233,46 +236,120 @@ function renderClassFilter() {
   }
 }
 
+function cabinetName(rack) {
+  return `${state.site}-R${String(rack).padStart(2, "0")}`;
+}
+
 function renderRacks() {
   const units = (state.dcim && state.dcim.rack_units) || 48;
+  const scroller = $("racks");
+  const keepLeft = scroller.scrollLeft; // a state update shouldn't jump the view back to the first cabinet
   const racks = {};
   state.assets.forEach((a) => (racks[a.rack] ||= []).push(a));
+  const rackNums = Object.keys(racks).map(Number).sort((a, b) => a - b);
+  const rows = {};
+  for (const n of rackNums) (rows[racks[n][0].row || "—"] ||= []).push(n);
   $("rack-label").value = labelField;
   const synced = state.dcim && state.dcim.synced_at ? ` · synced ${dateTime(state.dcim.synced_at)}` : "";
-  $("dcim-source").textContent = `From DCIM: ${(state.dcim && state.dcim.source) || "asset records"} · ${state.assets.length} devices · ${units} RU cabinets${synced}`;
+  const rowCount = Object.keys(rows).length;
+  $("dcim-source").textContent = `From DCIM: ${(state.dcim && state.dcim.source) || "asset records"} · ${state.assets.length} devices · ${rackNums.length} cabinets${rowCount > 1 ? ` in ${rowCount} rows` : ""} · ${units} RU${synced}`;
 
-  $("racks").innerHTML = Object.entries(racks)
-    .sort(([a], [b]) => Number(a) - Number(b))
-    .map(([rack, devices]) => {
-      const used = new Set();
-      devices.forEach((d) => { for (let ru = d.u; ru < d.u + d.height; ru++) used.add(ru); });
-      // Row 1 of the grid is the top of the cabinet (RU 48); RU 1 is the bottom row.
-      const ruLabels = Array.from({ length: units }, (_, i) => {
-        const ru = units - i;
-        return `<div class="ru ${used.has(ru) ? "used" : ""}" style="grid-row:${i + 1}">${ru}</div>`;
-      }).join("");
-      const devs = devices
-        .map((d) => {
-          const top = units - (d.u + d.height - 1) + 1;
-          const label = labelValue(d, labelField) || "—"; // e.g. a patch panel has no hostname or IP
-          const span = d.height > 1 ? `U${d.u}-U${d.u + d.height - 1}` : `U${d.u}`;
-          const tip = [d.name, KIND_LABELS[d.kind], `${d.vendor} ${d.model}`, d.serial, d.ip, d.hostname, `${span} (${d.height} RU)`, d.warranty_end && `warranty to ${d.warranty_end}`, d.kind === "passive" ? "" : d.status.replace("_", " ")]
-            .filter(Boolean).join(" · ");
-          // Tall devices have room for a second line; show the model unless it's already the label.
-          const subText = labelField === "model" ? `${d.vendor} · ${d.height} RU` : `${d.model} · ${d.height} RU`;
-          const sub = d.height >= 3 ? `<span class="sub">${esc(subText)}</span>` : "";
-          const dot = d.status === "in_repair" || d.status === "down" ? '<i class="dot"></i>' : "";
-          const host = d.kind === "passive" ? "" : `data-host="${esc(d.hostname || d.name)}"`;
-          const focus = classFilter.size === 0 ? "" : classFilter.has(d.kind) ? "hl" : "dim";
-          return `<button class="dev ${d.kind} st-${d.status} ${d.height === 1 ? "h1" : ""} ${focus}" style="grid-row:${top} / span ${d.height}" ${host} title="${esc(tip)}">${dot}<span class="lbl">${esc(label)}</span>${sub}</button>`;
-        })
-        .join("");
-      const cabinet = `${state.site}-R${rack}`;
-      return `<div class="rack"><div class="rack-title">${esc(cabinet)}<span>${units} RU</span></div><div class="rack-role">${cabinetRole(devices)}</div>
-        <div class="elev"><div class="slots"></div>${ruLabels}${devs}</div></div>`;
+  const drawRack = (rack) => {
+    const devices = racks[rack];
+    const used = new Set();
+    devices.forEach((d) => { for (let ru = d.u; ru < d.u + d.height; ru++) used.add(ru); });
+    // Row 1 of the grid is the top of the cabinet (RU 48); RU 1 is the bottom row.
+    const ruLabels = Array.from({ length: units }, (_, i) => {
+      const ru = units - i;
+      return `<div class="ru ${used.has(ru) ? "used" : ""}" style="grid-row:${i + 1}">${ru}</div>`;
+    }).join("");
+    const devs = devices
+      .map((d) => {
+        const top = units - (d.u + d.height - 1) + 1;
+        const label = labelValue(d, labelField) || "—"; // e.g. a patch panel has no hostname or IP
+        const span = d.height > 1 ? `U${d.u}-U${d.u + d.height - 1}` : `U${d.u}`;
+        const tip = [d.name, KIND_LABELS[d.kind], `${d.vendor} ${d.model}`, d.serial, d.ip, d.hostname, `${span} (${d.height} RU)`, d.warranty_end && `warranty to ${d.warranty_end}`, d.kind === "passive" ? "" : d.status.replace("_", " ")]
+          .filter(Boolean).join(" · ");
+        // Tall devices have room for a second line; show the model unless it's already the label.
+        const subText = labelField === "model" ? `${d.vendor} · ${d.height} RU` : `${d.model} · ${d.height} RU`;
+        const sub = d.height >= 3 ? `<span class="sub">${esc(subText)}</span>` : "";
+        const dot = d.status === "in_repair" || d.status === "down" ? '<i class="dot"></i>' : "";
+        const host = d.kind === "passive" ? "" : `data-host="${esc(d.hostname || d.name)}"`;
+        const focus = classFilter.size === 0 ? "" : classFilter.has(d.kind) ? "hl" : "dim";
+        return `<button class="dev ${d.kind} st-${d.status} ${d.height === 1 ? "h1" : ""} ${focus}" style="grid-row:${top} / span ${d.height}" ${host} title="${esc(tip)}">${dot}<span class="lbl">${esc(label)}</span>${sub}</button>`;
+      })
+      .join("");
+    return `<div class="rack" id="cab-${rack}" data-rack="${rack}"><div class="rack-title">${esc(cabinetName(rack))}<span>${units} RU</span></div><div class="rack-role">${cabinetRole(devices, units)}</div>
+      <div class="elev"><div class="slots"></div>${ruLabels}${devs}</div></div>`;
+  };
+
+  scroller.innerHTML = Object.entries(rows)
+    .map(([row, nums]) => {
+      const range = nums.length > 1 ? `${cabinetName(nums[0]).split("-").pop()} to ${cabinetName(nums.at(-1)).split("-").pop()}` : cabinetName(nums[0]);
+      return `<section class="row-group" data-row="${esc(row)}"><div class="row-label">Row ${esc(row)} <span>· ${range} · ${nums.length} cabinet${nums.length === 1 ? "" : "s"}</span></div>
+        <div class="row-racks">${nums.map(drawRack).join("")}</div></section>`;
     })
     .join("");
+  scroller.scrollLeft = keepLeft;
+
+  const jump = $("rack-jump");
+  const options = Object.entries(rows)
+    .map(([row, nums]) => `<optgroup label="Row ${esc(row)}">${nums.map((n) => `<option value="${n}">${esc(cabinetName(n))} · ${cabinetRole(racks[n], units)}</option>`).join("")}</optgroup>`)
+    .join("");
+  if (jump.dataset.options !== options) {
+    jump.innerHTML = options;
+    jump.dataset.options = options;
+  }
+  updateRackRange();
 }
+
+/** "Showing SEA04-R05 to R09 of 20" for the cabinets currently in view; keeps the jump menu in step. */
+function updateRackRange() {
+  const scroller = $("racks");
+  const box = scroller.getBoundingClientRect();
+  const cabs = [...scroller.querySelectorAll(".rack")];
+  const visible = cabs.filter((c) => {
+    const r = c.getBoundingClientRect();
+    return r.right > box.left + 20 && r.left < box.right - 20;
+  });
+  if (!cabs.length || !visible.length) return;
+  const first = Number(visible[0].dataset.rack);
+  const last = Number(visible.at(-1).dataset.rack);
+  $("rack-range").textContent =
+    visible.length === cabs.length
+      ? `All ${cabs.length} cabinets`
+      : `Showing ${cabinetName(first)}${last !== first ? ` to R${String(last).padStart(2, "0")}` : ""} of ${cabs.length}`;
+  $("rack-jump").value = String(first);
+  // Scroll snapping can leave the strip a few pixels from either end, so allow some slack.
+  $("rack-prev").disabled = scroller.scrollLeft <= 16;
+  $("rack-next").disabled = scroller.scrollLeft + scroller.clientWidth >= scroller.scrollWidth - 16;
+}
+
+/** Scrolls the cabinet strip so a cabinet sits at the left edge. */
+function showCabinet(rack, smooth = true) {
+  const cab = document.getElementById(`cab-${rack}`);
+  if (!cab) return;
+  const scroller = $("racks");
+  const left = cab.getBoundingClientRect().left - scroller.getBoundingClientRect().left + scroller.scrollLeft - 8;
+  scroller.scrollTo({ left, behavior: smooth ? "smooth" : "auto" });
+}
+
+/** Brings a device into view (both the page and the cabinet strip) and flashes it. */
+function locateDevice(host) {
+  const el = [...document.querySelectorAll("#racks [data-host]")].find((d) => d.dataset.host === host);
+  if (!el) return;
+  el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+  el.classList.remove("flash");
+  void el.offsetWidth; // restart the animation
+  el.classList.add("flash");
+  setTimeout(() => el.classList.remove("flash"), 3000);
+}
+
+$("racks").addEventListener("scroll", () => requestAnimationFrame(updateRackRange), { passive: true });
+window.addEventListener("resize", () => requestAnimationFrame(updateRackRange));
+$("rack-prev").addEventListener("click", () => $("racks").scrollBy({ left: -3 * 176, behavior: "smooth" }));
+$("rack-next").addEventListener("click", () => $("racks").scrollBy({ left: 3 * 176, behavior: "smooth" }));
+$("rack-jump").addEventListener("change", (e) => showCabinet(Number(e.target.value)));
 
 $("class-filter").addEventListener("click", (e) => {
   const btn = e.target.closest(".kf");
@@ -482,6 +559,11 @@ document.body.addEventListener("click", (e) => {
   if (action) {
     action.disabled = true;
     send({ type: "action", repairId: action.dataset.repair, event: action.dataset.event });
+  }
+  const locate = e.target.closest("[data-locate]");
+  if (locate) {
+    locateDevice(locate.dataset.locate);
+    return;
   }
   const node = e.target.closest("[data-host]");
   if (node) {
