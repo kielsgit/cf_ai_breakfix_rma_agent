@@ -212,7 +212,7 @@ The report is also available over HTTP (see the API table). Reports are computed
 
 ## Emailed reports and the Admin page
 
-In the **Reports** panel, **Email the report to** sends the current weekly report to an address. Tick **Also send it automatically every week** to pick a day, an hour, and a time zone; the report then goes out on that day, covering the 7 days before it. People can unsubscribe from any email, and an administrator can see and change everything on the **Admin** page (`admin.html`, linked in the header).
+In the **Reports** panel, **Email the report to** sends the current weekly report to an address. Tick **Also send it automatically every week** to pick a day, an hour, and a time zone; the report then goes out on that day, covering the 7 days before it. Each email starts with a **View this report online** button (and a plain-text link) that opens the dashboard for that site, runs the same date range, and shows the report with the CSV and Sheets export; it needs `APP_URL` set in `wrangler.jsonc`. People can unsubscribe from any email, and an administrator can see and change everything on the **Admin** page (`admin.html`, linked in the header).
 
 **Admin page:** lists every address with its weekly setting, day, time, time zone, next and last send. The administrator can change those settings, send a report now, remove an address, add an address directly (no confirmation email), turn public sign-up on or off, and see the recent email log. Sign in with the `ADMIN_TOKEN` secret; it is kept for the browser tab only.
 

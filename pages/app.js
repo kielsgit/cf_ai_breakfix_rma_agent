@@ -929,6 +929,19 @@ function renderSiteChrome() {
 }
 renderSiteChrome();
 
+/** A link from a report email (?report_from=YYYY-MM-DD&report_to=YYYY-MM-DD) opens the report panel and runs that range. */
+(function openReportFromLink() {
+  const q = new URLSearchParams(location.search);
+  const from = q.get("report_from") || "";
+  const to = q.get("report_to") || "";
+  const ok = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+  if (!ok(from) || !ok(to) || from > to) return;
+  $("report-from").value = from;
+  $("report-to").value = to;
+  openReportPanel(true);
+  runReport({ from, to });
+})();
+
 function renderAll() {
   $("site-name").textContent = state.site;
   renderMessages();

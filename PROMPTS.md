@@ -353,3 +353,10 @@ A new `progress_note` intent covers information that is not a step (vendor conta
 Replaying the session against a local Worker, none of the contact, ETA, "not yet onsite", or question messages moved the repair, the notes appeared in its timeline, and a real "part arrived", "part replaced", and "burn-in passed" still moved it to resolved. 30 new unit tests cover the exact messages from the session and many variants in both directions (154 pass, `tsc` clean); the browser suite (66 checks) and the PSU workflow checks still pass. The model's new `progress_note` prompt could only be exercised through the guard here, not against Workers AI, so it needs a live check.
 
 **Not changed:** a step that was already recorded wrongly cannot be taken back, because the workflow has moved on. The fix is prevention. Reset demo, or close the repair and open a new one, if that happens.
+
+
+## 33. A link to the report in the email
+
+> Add a link to the report when sending via email.
+
+**Result:** Report emails (one-off and weekly) now start with a **View this report online** button, and the plain-text part begins with the same link. It opens the dashboard on the right site (`?site=`) and runs the same dates (`report_from` and `report_to`, the last day included), so the reader sees the live report with its export options, not only the email copy. The page reads those parameters, opens the Reports panel and runs the report; bad or reversed dates are ignored. The link is built from `APP_URL`, is left out if it is missing or not http(s), and is escaped in the HTML. Two new unit tests (156 pass, `tsc` clean) and a browser check that a link opens the panel with the dates and the right site's report, with no console errors. The weekly report is a rolling 7 days to the moment it was sent, so the link shows whole days and can differ slightly from the email's figures.

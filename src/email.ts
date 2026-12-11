@@ -72,6 +72,21 @@ function table(head: string[], rows: string[][]): string {
   );
 }
 
+/**
+ * A link that opens this site's dashboard and runs the same report in the browser (the UI reads `site`, `report_from`
+ * and `report_to`). The end day is the last day the report covers. Null when no app address is configured.
+ */
+export function reportLink(appUrl: string | null | undefined, r: Report): string | null {
+  if (!appUrl) return null;
+  let u: URL;
+  try { u = new URL(appUrl); } catch { return null; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  u.searchParams.set("site", r.site);
+  u.searchParams.set("report_from", iso(r.range.from));
+  u.searchParams.set("report_to", iso(Math.max(r.range.from, r.range.to - 1)));
+  return u.toString();
+}
+
 export interface ReportEmailOptions {
   recipient: string;
   unsubscribeUrl: string;
@@ -84,6 +99,7 @@ export function reportEmail(r: Report, summary: string, opts: ReportEmailOptions
   const p = r.period;
   const q = r.previous;
   const subject = `${r.site} weekly business review: ${iso(r.range.from)} to ${iso(r.range.to)}`;
+  const link = reportLink(opts.appUrl, r);
   const footerText =
     `\n---\nSent to ${opts.recipient} because this address is on the weekly report list for ${r.site}.\n` +
     (opts.appUrl ? `Live dashboard: ${opts.appUrl}\n` : "") +
@@ -126,6 +142,7 @@ export function reportEmail(r: Report, summary: string, opts: ReportEmailOptions
     `<div style="font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#1d2433;max-width:680px;margin:0 auto;padding:16px">` +
     `<h2 style="margin:0 0 2px">${esc(r.site)} weekly business review</h2>` +
     `<div style="color:#667085;font-size:12px">${esc(r.range.label)}</div>` +
+    (link ? `<p style="margin:14px 0 4px"><a href="${esc(link)}" style="display:inline-block;background:#f6821f;color:#fff;text-decoration:none;font-weight:600;font-size:13px;padding:8px 14px;border-radius:6px">View this report online</a></p>` : "") +
     `<p style="line-height:1.5;margin:14px 0 4px">${esc(summary)}</p>` +
     `<p style="color:#667085;font-size:11px;margin:0 0 6px">${esc(opts.summarySource === "llm" ? "Summary written by Workers AI from the figures below; every number in it was checked against them." : "Summary written in code from the figures below.")}</p>` +
     `${h("Key numbers")}${key}${h("Vendor scorecard")}${vendorTable}${parts ? h("Repairs by part") + parts : ""}${h("SLA performance")}${sla}` +
@@ -134,7 +151,7 @@ export function reportEmail(r: Report, summary: string, opts: ReportEmailOptions
     (opts.appUrl ? ` <a href="${esc(opts.appUrl)}">Open the live dashboard</a>.` : "") +
     ` <a href="${esc(opts.unsubscribeUrl)}">Unsubscribe</a>.</p></div>`;
 
-  return { subject, text: reportMarkdown(r, summary) + footerText, html };
+  return { subject, text: (link ? `View this report online: ${link}\n\n` : "") + reportMarkdown(r, summary) + footerText, html };
 }
 
 /**

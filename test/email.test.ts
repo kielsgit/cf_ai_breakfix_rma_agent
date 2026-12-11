@@ -53,6 +53,21 @@ describe("report email", () => {
     expect(m.text).toContain("## Vendor scorecard");
   });
 
+  it("links to the same report online, in both parts", () => {
+    const url = "https://app.example/?site=SEA04&report_from=2026-12-04&report_to=2026-12-11";
+    expect(m.text.startsWith(`View this report online: ${url}`)).toBe(true);
+    expect(m.html).toContain("View this report online");
+    expect(m.html).toContain(url.replace(/&/g, "&amp;"));
+  });
+
+  it("leaves the link out when no app address is set or it is not http(s)", () => {
+    for (const appUrl of [null, "", "javascript:alert(1)", "not a url"]) {
+      const x = reportEmail(r, "s", { ...opts, appUrl });
+      expect(x.html).not.toContain("View this report online");
+      expect(x.text).not.toContain("View this report online");
+    }
+  });
+
   it("escapes everything that comes from the data", () => {
     expect(m.html).not.toContain("<img");
     expect(m.html).toContain("&lt;img src=x onerror=alert(1)&gt;");
