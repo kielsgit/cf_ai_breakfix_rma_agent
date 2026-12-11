@@ -60,7 +60,7 @@ function render() {
       ? `Email delivery is live, sending from ${d.from}.`
       : "Email delivery is simulated: reports are logged below but nothing is actually sent. See the README to turn on Cloudflare Email Service.";
   $("signups").checked = d.public_signups;
-  $("limits").textContent = `Up to ${d.limits.max_recipients} addresses. Public sign-ups are limited to ${d.limits.public_emails_per_day} emails a day, and one address gets at most ${d.limits.reports_per_address_per_day} reports a day from the form.`;
+  $("limits").textContent = `Up to ${d.limits.max_recipients} addresses. Public sign-ups are limited to ${d.limits.public_emails_per_day} emails a day. There is no limit per address.`;
 
   $("empty").hidden = d.recipients.length > 0;
   $("rows").innerHTML = d.recipients

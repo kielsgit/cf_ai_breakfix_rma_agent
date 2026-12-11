@@ -76,7 +76,6 @@ const MAX_DELIVERY_ATTEMPTS = 3;
 const DAY_MS = 86_400_000;
 const MAX_RECIPIENTS = 100;
 const PUBLIC_DAILY_EMAIL_CAP = 40; // report and confirmation emails requested through the public form, per day
-const PER_ADDRESS_DAILY_REPORTS = 3;
 const CONFIRM_COOLDOWN_MS = 3_600_000; // one confirmation email per address per hour
 const PENDING_TTL_MS = 7 * DAY_MS; // unconfirmed addresses are dropped after a week
 const EMAIL_LOG_KEEP = 300;
@@ -814,9 +813,8 @@ export class SiteAgent extends DurableObject<Env> {
       };
     }
 
-    // Live delivery. A confirmed address asking for a one-off copy needs no confirmation (limited to 3 a day).
+    // Live delivery. A confirmed address asking for a one-off copy needs no confirmation.
     if (rec?.verified && !weekly) {
-      if (this.countLog(DAY_MS, "kind = 'report' AND recipient = ?", email) >= PER_ADDRESS_DAILY_REPORTS) return fail(429, "This address already received the report 3 times today.");
       const res = await this.deliverReport(site, rec, await this.emailReportData(site), "public");
       return res.ok ? { ok: true as const, status: "sent", simulated: false, message: `Report sent to ${email}.` } : fail(502, res.error);
     }
@@ -912,7 +910,7 @@ export class SiteAgent extends DurableObject<Env> {
       mode: mailMode(env),
       from: env.EMAIL_FROM?.trim() || null,
       public_signups: this.meta("email_public_signups") !== "0",
-      limits: { max_recipients: MAX_RECIPIENTS, public_emails_per_day: PUBLIC_DAILY_EMAIL_CAP, reports_per_address_per_day: PER_ADDRESS_DAILY_REPORTS },
+      limits: { max_recipients: MAX_RECIPIENTS, public_emails_per_day: PUBLIC_DAILY_EMAIL_CAP },
       now: Date.now(),
       recipients,
       log,

@@ -218,7 +218,7 @@ In the **Reports** panel, **Email the report to** sends the current weekly repor
 
 **How it stays safe:**
 - **Admin API closed by default.** It needs `Authorization: Bearer <ADMIN_TOKEN>`. If no token is set, it answers 503 on any deployed address and is open only on `localhost`, so a deployed Worker never exposes the list by accident. Set it with `npx wrangler secret put ADMIN_TOKEN`.
-- **No mail to strangers.** With live delivery, a new address (or a change to its weekly schedule) waits for the person to click a confirmation link in their own inbox. The links open a page with a button, so mail scanners that prefetch links cannot confirm or unsubscribe anyone. Public sign-up is limited to 40 emails a day per site, 3 reports a day per address, one confirmation an hour per address, and 100 addresses; unconfirmed addresses are dropped after 7 days.
+- **No mail to strangers.** With live delivery, a new address (or a change to its weekly schedule) waits for the person to click a confirmation link in their own inbox. The links open a page with a button, so mail scanners that prefetch links cannot confirm or unsubscribe anyone. Public sign-up is limited to 40 emails a day per site (no limit per address), one confirmation an hour per address, and 100 addresses; unconfirmed addresses are dropped after 7 days.
 - **Sends are exact.** The weekly time is computed in the chosen zone, including daylight saving changes and half-hour zones. The next time is booked before the send, so a crash cannot send twice; a failed send is retried every 15 minutes, up to 3 times. One report and one summary are built for everyone due at the same moment. Report emails escape every value.
 - The list survives **Reset demo**.
 

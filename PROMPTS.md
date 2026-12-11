@@ -360,3 +360,10 @@ Replaying the session against a local Worker, none of the contact, ETA, "not yet
 > Add a link to the report when sending via email.
 
 **Result:** Report emails (one-off and weekly) now start with a **View this report online** button, and the plain-text part begins with the same link. It opens the dashboard on the right site (`?site=`) and runs the same dates (`report_from` and `report_to`, the last day included), so the reader sees the live report with its export options, not only the email copy. The page reads those parameters, opens the Reports panel and runs the report; bad or reversed dates are ignored. The link is built from `APP_URL`, is left out if it is missing or not http(s), and is escaped in the HTML. Two new unit tests (156 pass, `tsc` clean) and a browser check that a link opens the panel with the dates and the right site's report, with no console errors. The weekly report is a rolling 7 days to the moment it was sent, so the link shows whole days and can differ slightly from the email's figures.
+
+
+## 34. No per-address report limit
+
+> Lift the restriction on the number of reports that can be sent to an email. 3 reports is too low.
+
+**Result:** The cap of 3 one-off reports a day per confirmed address is gone, in the code, the Admin page text and the README. What still protects the form from being used to send mail to strangers: an address must confirm in its own inbox before it gets anything, one confirmation email per address per hour, the 40 public emails a day per site, the 100-address list, and the chat and report rate limits. The 40 a day is shared by everyone using the form, so one person can now use all of it. If that is too low, it is one constant (`PUBLIC_DAILY_EMAIL_CAP` in `src/site.ts`).
