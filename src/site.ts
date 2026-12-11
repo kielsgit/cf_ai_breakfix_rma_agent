@@ -3,8 +3,9 @@
 // audit trail, and chat history. It also hosts the real-time chat over WebSockets and starts and
 // signals the repair Workflows.
 import { DurableObject } from "cloudflare:workers";
-import { DEMO_LAYOUT_VERSION, SEED_HISTORY, SEED_SPARES, seedAssets } from "./data";
-import { RACK_UNITS, importDcim } from "./dcim";
+import { DEMO_LAYOUT_VERSION, seedHistoryFor, seedSparesFor, seedAssets } from "./data";
+import { importDcim } from "./dcim";
+import { rackUnitsFor } from "./sites";
 import { answerFromFacts, extractIntent, writeReportSummary, type ChatTurn, type Intent } from "./llm";
 import { adhocRange, buildReport, reportFacts, reportMarkdown, templateSummary, weeklyRange } from "./report";
 import { confirmationEmail, friendlyMailError, mailMode, normalizeEmail, reportEmail, sendMail, type MailEnv } from "./email";
@@ -112,7 +113,7 @@ interface RepairEvent {
   message: string;
 }
 
-const VENDOR_RMA_PREFIX: Record<string, string> = { Dell: "DL", Supermicro: "SM", NVIDIA: "NV", Arista: "AR", Lantronix: "LX", Raritan: "RX" };
+const VENDOR_RMA_PREFIX: Record<string, string> = { Cloudflare: "CF", Dell: "DL", Supermicro: "SM", NVIDIA: "NV", Arista: "AR", Lantronix: "LX", Raritan: "RX" };
 
 const HELP =
   "Report a failure with the hostname (for example sea04-r12-u18) or rack and U, plus the symptom. " +
@@ -208,7 +209,7 @@ export class SiteAgent extends DurableObject<Env> {
     const now = Date.now();
     const assets = seedAssets(site);
     for (const a of assets) this.insertAsset(a);
-    for (const [part, qty] of Object.entries(SEED_SPARES)) this.sql.exec(`INSERT INTO spares VALUES (?, ?)`, part, qty);
+    for (const [part, qty] of Object.entries(seedSparesFor(site))) this.sql.exec(`INSERT INTO spares VALUES (?, ?)`, part, qty);
     const n = this.seedHistory(site, assets, now);
     this.setMeta("site", site.toUpperCase());
     this.setMeta("repair_seq", String(n));
@@ -220,7 +221,7 @@ export class SiteAgent extends DurableObject<Env> {
   /** Writes the demo repair history for the current layout. Returns how many repairs it wrote. */
   private seedHistory(site: string, assets: Asset[], now: number): number {
     let n = 0;
-    for (const h of SEED_HISTORY) {
+    for (const h of seedHistoryFor(site)) {
       const a = assets.find((x) => x.hostname === h.host(site.toLowerCase()));
       if (!a) continue;
       const id = `R-${String(++n).padStart(4, "0")}`;
@@ -357,7 +358,7 @@ export class SiteAgent extends DurableObject<Env> {
       messages: (this.sql.exec(`SELECT * FROM messages ORDER BY id DESC LIMIT 40`).toArray() as unknown as ChatMessage[]).reverse(),
       notifications: this.sql.exec(`SELECT * FROM notifications ORDER BY id DESC LIMIT 25`).toArray() as unknown as NotificationRow[],
       routing_rules: ROUTING_RULES,
-      dcim: { source: this.meta("dcim_source"), synced_at: Number(this.meta("dcim_synced_at")) || null, rack_units: RACK_UNITS },
+      dcim: { source: this.meta("dcim_source"), synced_at: Number(this.meta("dcim_synced_at")) || null, rack_units: rackUnitsFor(this.meta("site") ?? "") },
       delivery: this.slackUrl() ? "slack" : "simulated",
     };
   }
@@ -468,7 +469,7 @@ export class SiteAgent extends DurableObject<Env> {
     this.ensureSeeded(site);
     const open = this.openRepairs();
     if (open.length) return { ok: false as const, errors: [`Close or cancel open repairs first (${open.map((r) => r.id).join(", ")}).`] };
-    const { assets, errors } = importDcim(items, site);
+    const { assets, errors } = importDcim(items, site, rackUnitsFor(site));
     if (errors.length) return { ok: false as const, errors: errors.slice(0, 25) };
     this.sql.exec(`DELETE FROM assets`);
     for (const a of assets) this.insertAsset(a);

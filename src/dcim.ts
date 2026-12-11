@@ -50,7 +50,7 @@ export const DCIM_CLASSES = ["GPU Server", "Server", "Storage", "Network", "Mana
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 
 /** Validates a DCIM export and maps it to the agent's asset records. Any error rejects the whole import. */
-export function importDcim(items: unknown, site: string): DcimImport {
+export function importDcim(items: unknown, site: string, rackUnits: number = RACK_UNITS): DcimImport {
   const errors: string[] = [];
   if (!Array.isArray(items) || items.length === 0) return { assets: [], errors: ["The export must be a non-empty list of items."] };
   if (items.length > MAX_ITEMS) return { assets: [], errors: [`The export has ${items.length} items; the limit is ${MAX_ITEMS} per site.`] };
@@ -86,10 +86,10 @@ export function importDcim(items: unknown, site: string): DcimImport {
     if (missing.length) errors.push(`${label}: missing ${missing.join(", ")}.`);
     if (!kind) errors.push(`${label}: Class "${classText}" should be one of ${DCIM_CLASSES.join(", ")}.`);
     if (cabinet && rack == null) errors.push(`${label}: cabinet "${cabinet}" should end in R<number>, for example ${site.toUpperCase()}-R12.`);
-    if (u == null || u < 1 || u > RACK_UNITS) errors.push(`${label}: U Position must be a whole number from 1 to ${RACK_UNITS}.`);
-    if (height == null || height < 1 || height > RACK_UNITS) errors.push(`${label}: RU Height must be a whole number from 1 to ${RACK_UNITS}.`);
-    if (u != null && height != null && u >= 1 && height >= 1 && u + height - 1 > RACK_UNITS) {
-      errors.push(`${label}: U${u} plus ${height} RU runs past the top of a ${RACK_UNITS} RU rack.`);
+    if (u == null || u < 1 || u > rackUnits) errors.push(`${label}: U Position must be a whole number from 1 to ${rackUnits}.`);
+    if (height == null || height < 1 || height > rackUnits) errors.push(`${label}: RU Height must be a whole number from 1 to ${rackUnits}.`);
+    if (u != null && height != null && u >= 1 && height >= 1 && u + height - 1 > rackUnits) {
+      errors.push(`${label}: U${u} plus ${height} RU runs past the top of a ${rackUnits} RU rack.`);
     }
     if (ip && !IPV4.test(ip)) errors.push(`${label}: "${ip}" is not a valid IPv4 address.`);
     if (warranty && Number.isNaN(Date.parse(warranty))) errors.push(`${label}: Warranty End "${warranty}" is not a date (YYYY-MM-DD).`);
@@ -98,7 +98,7 @@ export function importDcim(items: unknown, site: string): DcimImport {
       if (seen[key].has(value)) errors.push(`${label}: duplicate ${key === "serial" ? "Serial Number" : key === "name" ? "Name" : "Hostname"} ${value}.`);
       seen[key].add(value);
     }
-    if (rack != null && u != null && height != null && u >= 1 && u + height - 1 <= RACK_UNITS) {
+    if (rack != null && u != null && height != null && u >= 1 && u + height - 1 <= rackUnits) {
       for (let ru = u; ru < u + height; ru++) {
         const other = occupied.get(`${rack}:${ru}`);
         if (other) {

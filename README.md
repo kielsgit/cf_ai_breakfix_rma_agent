@@ -8,7 +8,7 @@ An AI-powered break-fix and RMA agent for data center operations, built on Cloud
 
 On-site engineers report hardware failures in plain language ("sea04-r12-u18 won't POST, amber light on PSU2"). The agent finds the server in the DCIM record, checks on-site spares, opens a vendor RMA when there is no spare, holds the vendor to its SLA, and walks the repair through replacement and validation until the server is back in service. Everyone watching the site sees availability, open repairs, SLA timers, and spares update in real time. One click produces a weekly business review with a vendor scorecard, and an ad-hoc report covers any date range.
 
-All data is mock data for a fictional site (SEA04). No real company data, serials, or credentials.
+All data is mock data for three fictional sites (SEA04, SJC01, SFO02). No real company data, serials, or credentials.
 
 **Live demo:** https://cf-ai-breakfix-rma-agent.pages.dev (chat UI on Cloudflare Pages). **Worker API:** https://cf-ai-breakfix-rma-agent.kielsemail.workers.dev
 
@@ -72,7 +72,7 @@ flowchart TD
 
 The asset records, and the rack elevations drawn from them, come from a dcTrack-style DCIM export (`src/dcim.ts`). Each device carries the DCIM fields **Name**, **Class**, **Row**, **Serial Number**, **IP Address**, **Hostname**, **Cabinet**, **U Position**, **RU Height**, **Make**, **Model**, and **Warranty End**. The demo site starts from a mock export (`mockDcimExport` in `src/data.ts`) that goes through the same importer as a real one.
 
-**The demo site is a 20-cabinet hall** (48 RU each, 239 devices) in two rows, laid out the way a production site grows:
+**SEA04 is a 20-cabinet hall** (48 RU each, 239 devices) in two rows, laid out the way a production site grows:
 
 | Row | Cabinets | Role | Devices |
 |---|---|---|---|
@@ -115,6 +115,20 @@ curl -X POST https://<your-worker>/api/sites/SEA04/dcim \
 ```
 
 **Production next step:** a scheduled sync (a Cron Trigger) that pulls items from the dcTrack REST API, runs them through the same validation, and writes repair status changes back to DCIM.
+
+### Three sites
+
+Pick a site from the **Site** menu above the cabinet jump menu. Each site is its own Durable Object, with its own devices, repairs, spares, SLAs, reports, and email list, and the choice is in the address (`?site=SJC01`), so a link opens that site. The Admin page follows the same choice.
+
+| Site | Cabinets | Devices | What is in it |
+|---|---|---|---|
+| SEA04 (Seattle) | 20 x 48 RU | 239 | CPU, storage, and two GPU pods (above) |
+| SJC01 (San Jose) | 10 x 42 RU | 192 | Network core, 3 cabinets of Gen 12 nodes, 6 of Gen 13 nodes (the newest, R10, is part filled) |
+| SFO02 (San Francisco) | 16 x 42 RU | 252 | Network core with InfiniBand and Ethernet spines, 2 Gen 12 and 7 Gen 13 compute cabinets (R10 part filled), and **6 GPU cluster cabinets** (R11-R13 NVIDIA DGX H100, R14-R16 Supermicro 8-GPU H100; 24 servers, 192 GPUs) |
+
+SJC01 and SFO02 compute cabinets follow the 42 RU rack elevation example: two ToR switches (U41-42), an out-of-band management switch (U40), two fiber patch panels (U38-39), 8 x 2U nodes in U22-37, U20-21 open for airflow and the colocation power budget, 8 x 2U nodes in U4-19, and U1-3 left for power whips (the PDUs are zero-U). Cabinet height is per site (`src/sites.ts`), and the DCIM import checks devices against that site's height.
+
+The nodes are Cloudflare's 2U1N homogeneous servers. Gen 13 uses the published configuration: one AMD EPYC 9965 (192 cores), 768 GB DDR5, 3 x 7.68 TB E1.S NVMe, and dual 100 GbE. The Gen 12 post gives the 2U1N chassis but no final configuration, so Gen 12 nodes are labeled by generation only. Neither post names the chassis maker, so "Cloudflare" is the vendor used for RMAs; change `GEN12` and `GEN13` in `src/data.ts` to use a real one.
 
 ## Notifications
 
@@ -269,7 +283,8 @@ src/report.ts    Weekly and ad-hoc report calculations, vendor scorecard, summar
 src/schedule.ts  Weekly send times in any time zone, DST-safe, and retry planning (unit tested)
 src/email.ts     Report and confirmation emails, address checks, delivery through the send_email binding (unit tested)
 src/email-routes.ts, src/http.ts  Email routes, confirm and unsubscribe pages, admin access check
-src/data.ts      Mock DCIM export for a 20-cabinet, two-row site (239 devices), spares, and repair history
+src/data.ts      Mock DCIM exports for the three sites, spares, and repair history
+src/sites.ts     The site list and each site's cabinet height
 pages/           Chat UI and Admin page (Cloudflare Pages)
 test/            Vitest unit tests
 PROMPTS.md       AI-assisted development prompt history

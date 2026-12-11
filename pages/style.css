@@ -295,3 +295,9 @@ a.btn { font: inherit; border-radius: 6px; padding: 5px 9px; font-size: 12px; fo
 @media print { .email-form, #admin-link { display: none !important; } }
 .email-form [hidden], .admin [hidden] { display: none !important; }
 a.linkbtn { color: var(--ink); }
+
+/* Site selector, above the cabinet jump menu */
+.site-pick { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+.site-pick label { font-size: 12px; font-weight: 600; color: var(--muted); }
+.site-pick select { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); min-width: 180px; }
+.site-chips { display: contents; }

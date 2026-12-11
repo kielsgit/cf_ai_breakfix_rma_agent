@@ -22,3 +22,4 @@ body.admin { display: block; }
 .admin .rtable td { vertical-align: middle; }
 main.admin-main { grid-template-columns: minmax(0, 1fr); height: auto; padding: 16px; align-content: start; }
 .admin-main > div { display: grid; gap: 14px; min-width: 0; }
+.admin .site-inline { font: inherit; font-size: 12px; padding: 2px 6px; margin-left: 6px; }

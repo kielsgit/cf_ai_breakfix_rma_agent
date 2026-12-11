@@ -1,7 +1,7 @@
 // Chat UI for the Break-Fix & RMA Agent. Plain JavaScript, no build step.
 // Real-time: one WebSocket to the site's Durable Object; every change is pushed to all viewers.
 const API = (window.AGENT_API || "").replace(/\/$/, "");
-const SITE = (window.AGENT_SITE || "SEA04").toUpperCase();
+const SITE = window.pickSite();
 const WS_URL = (API || location.origin).replace(/^http/, "ws") + `/api/sites/${SITE}/ws`;
 
 const $ = (id) => document.getElementById(id);
@@ -787,6 +787,17 @@ function renderNotifications() {
         .join("")
     : `<div class="empty">No notifications yet. They appear here as repairs move through the workflow.</div>`;
 }
+
+function renderSiteChrome() {
+  mountSiteSelect($("site-select"), SITE);
+  $("site-chips").innerHTML = (window.SITE_CHIPS[SITE] || [])
+    .map(([label, text]) => `<button data-text="${esc(text)}">${esc(label)}</button>`)
+    .join("");
+  const admin = $("admin-link");
+  if (admin) admin.href = `admin.html?site=${SITE}`;
+  document.title = `${SITE} · Break-Fix & RMA Agent`;
+}
+renderSiteChrome();
 
 function renderAll() {
   $("site-name").textContent = state.site;

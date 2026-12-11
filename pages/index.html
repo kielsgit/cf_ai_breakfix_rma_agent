@@ -29,10 +29,7 @@
     <section class="chat">
       <div id="messages" class="messages" aria-live="polite"></div>
       <div class="chips" id="chips">
-        <button data-text="sea04-r12-u18 won't POST, amber light on PSU2">PSU failure (RMA path)</button>
-        <button data-text="rack 12 U6 is throwing uncorrectable ECC errors on DIMM B2">DIMM errors (spare path)</button>
-        <button data-text="sea04-r10-u10 GPU 3 fell off the bus, Xid 79">GPU server down (page)</button>
-        <button data-text="SEA04-R13-IBSPINE01 port 12 has low light levels and is flapping">IB spine optic (page)</button>
+        <span id="site-chips" class="site-chips"></span>
         <button data-text="What's our availability and which repairs are open?">Status</button>
       </div>
       <form id="chat-form" autocomplete="off">
@@ -105,6 +102,10 @@
       </div>
       <div class="rack-view">
         <div class="rack-scroller">
+          <div class="site-pick">
+            <label for="site-select">Site</label>
+            <select id="site-select" aria-label="Site"></select>
+          </div>
           <div class="rack-nav">
             <button type="button" id="rack-prev" class="secondary small" aria-label="Scroll cabinets left">&larr;</button>
             <button type="button" id="rack-next" class="secondary small" aria-label="Scroll cabinets right">&rarr;</button>

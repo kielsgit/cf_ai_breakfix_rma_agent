@@ -1,12 +1,14 @@
 // Admin page for emailed reports. Talks to /api/sites/:site/admin/email-reports with the ADMIN_TOKEN as a Bearer token.
 const API = (window.AGENT_API || "").replace(/\/$/, "");
-const SITE = (window.AGENT_SITE || "SEA04").toUpperCase();
+const SITE = window.pickSite();
 const BASE = `${API || location.origin}/api/sites/${SITE}/admin/email-reports`;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const when = (ts) => (ts ? new Date(ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "never");
 
 $("site-name").textContent = SITE;
+mountSiteSelect($("site-select"), SITE);
+$("back-link").href = `index.html?site=${SITE}`;
 const store = {
   get: () => { try { return sessionStorage.getItem("adminToken") || ""; } catch { return ""; } },
   set: (v) => { try { v ? sessionStorage.setItem("adminToken", v) : sessionStorage.removeItem("adminToken"); } catch {} },
