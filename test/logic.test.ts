@@ -27,17 +27,17 @@ function repair(over: Partial<Repair>): Repair {
 
 describe("seed data", () => {
   it("builds a 20-cabinet site in two rows: unique serials, hostnames on everything but patch panels", () => {
-    expect(assets).toHaveLength(239);
+    expect(assets).toHaveLength(271);
     expect(new Set(assets.map((a) => a.rack)).size).toBe(20);
-    expect(new Set(assets.map((a) => a.serial)).size).toBe(239);
+    expect(new Set(assets.map((a) => a.serial)).size).toBe(271);
     const active = assets.filter((a) => a.kind !== "passive");
-    expect(active).toHaveLength(211);
-    expect(new Set(active.map((a) => a.hostname)).size).toBe(211);
+    expect(active).toHaveLength(243);
+    expect(new Set(active.map((a) => a.hostname)).size).toBe(243);
     expect(new Set(assets.filter((a) => a.rack <= 10).map((a) => a.row))).toEqual(new Set(["A"]));
     expect(new Set(assets.filter((a) => a.rack > 10).map((a) => a.row))).toEqual(new Set(["B"]));
     expect(assets.filter((a) => a.kind === "passive").every((a) => a.hostname === "")).toBe(true);
     const kinds = (rack: number) => new Set(assets.filter((a) => a.rack === rack).map((a) => a.kind));
-    expect(kinds(10)).toEqual(new Set(["passive", "network", "gpu", "management"]));
+    expect(kinds(10)).toEqual(new Set(["passive", "network", "gpu", "management", "compute"])); // GPU cabinets also hold CPU nodes
     expect(kinds(12)).toEqual(new Set(["passive", "network", "compute"]));
     expect(kinds(13)).toEqual(new Set(["passive", "network", "management", "storage"]));
   });

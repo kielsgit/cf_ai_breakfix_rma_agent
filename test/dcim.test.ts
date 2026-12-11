@@ -10,10 +10,10 @@ const item = (over: Partial<DcimItem> = {}): DcimItem => ({
 });
 
 describe("importDcim", () => {
-  it("maps the mock dcTrack export: 239 devices in 20 cabinets, all inside 48 RU", () => {
+  it("maps the mock dcTrack export: 271 devices in 20 cabinets, all inside 48 RU", () => {
     const { assets, errors } = importDcim(mockDcimExport("SEA04"), "SEA04");
     expect(errors).toEqual([]);
-    expect(assets).toHaveLength(239);
+    expect(assets).toHaveLength(271);
     expect(new Set(assets.map((a) => a.rack))).toEqual(new Set(Array.from({ length: 20 }, (_, i) => i + 1)));
     expect(assets.every((a) => a.u >= 1 && a.u + a.height - 1 <= RACK_UNITS)).toBe(true);
     expect(assets.find((a) => a.hostname === "sea04-r12-u18")).toMatchObject({

@@ -86,13 +86,31 @@ describe("sites", () => {
   });
 });
 
+describe("CPU nodes in the GPU cabinets", () => {
+  it.each([["SEA04", 8, 4], ["SFO02", 6, 2]])("%s: each of its %i GPU cabinets also holds %i Gen 13 CPU nodes, clear of the GPU servers", (site, cabinets, perRack) => {
+    const racks = racksOf(site);
+    const gpuRacks = [...racks.values()].filter((r) => r.some((a) => a.kind === "gpu"));
+    expect(gpuRacks).toHaveLength(cabinets);
+    for (const r of gpuRacks) {
+      const cpu = r.filter((a) => a.kind === "compute");
+      expect(cpu).toHaveLength(perRack);
+      expect(cpu.every((a) => a.vendor === "Cloudflare" && /Gen 13/.test(a.model) && a.height === 2)).toBe(true);
+      const gpuBottom = Math.min(...r.filter((a) => a.kind === "gpu").map((a) => a.u));
+      expect(cpu.every((a) => a.u + a.height - 1 < gpuBottom)).toBe(true); // under the GPU servers
+    }
+  });
+  it("SJC01 is unchanged", () => {
+    expect(seedAssets("SJC01")).toHaveLength(192);
+  });
+});
+
 describe("SEA04 compute", () => {
   it("runs Gen 12 and Gen 13 nodes instead of Dell servers; storage and GPU servers keep their models", () => {
     const assets = seedAssets("SEA04");
     const compute = assets.filter((a) => a.kind === "compute");
-    expect(compute).toHaveLength(14 * 5 + 10 * 2);
+    expect(compute).toHaveLength(14 * 5 + 10 * 2 + 8 * 4); // CPU cabinets, plus 4 per GPU cabinet
     expect(compute.every((a) => a.vendor === "Cloudflare" && /^Gen 1[23] /.test(a.model))).toBe(true);
-    expect(new Set(compute.filter((a) => a.rack <= 12).map((a) => /Gen (\d+)/.exec(a.model)![1]))).toEqual(new Set(["12"]));
+    expect(new Set(compute.filter((a) => a.rack <= 12 && ![7, 8, 9, 10, 11].includes(a.rack)).map((a) => /Gen (\d+)/.exec(a.model)![1]))).toEqual(new Set(["12"]));
     expect(new Set(compute.filter((a) => a.rack >= 17).map((a) => /Gen (\d+)/.exec(a.model)![1]))).toEqual(new Set(["13"]));
     expect(assets.filter((a) => a.kind === "management" && /HEAD/.test(a.name)).every((a) => /Gen 13/.test(a.model))).toBe(true);
     expect(assets.some((a) => /R760/.test(a.model))).toBe(false);

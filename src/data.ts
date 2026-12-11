@@ -4,7 +4,7 @@ import { importDcim, type DcimItem } from "./dcim";
 import type { Asset, PartType } from "./logic";
 
 /** Bump when the demo layout changes, so existing demo sites are re-seeded with it. */
-export const DEMO_LAYOUT_VERSION = "site-v4-20-h2"; // v4: 20 cabinets in two rows; h2: repair history reaches into the last 7 days
+export const DEMO_LAYOUT_VERSION = "site-v5-gpucpu"; // v5: Gen 13 CPU nodes in the GPU cabinets (v4: 20 cabinets in two rows; repair history reaches into the last 7 days)
 
 type Dev = { cls: string; make: string; model: string; ru: number; role: string };
 
@@ -31,8 +31,11 @@ type Rack = { row: "A" | "B"; devices: [number, Dev][]; warranty?: string };
 const at = (us: number[], d: Dev): [number, Dev][] => us.map((u) => [u, d]);
 const evens = (from: number, count: number) => Array.from({ length: count }, (_, i) => from + i * 2);
 
-/** GPU cabinet: patch panel, ToR, InfiniBand leaf, and management switch up top; four 8U GPU servers; console below. */
-const gpuRack = (gpu: Dev): [number, Dev][] => [[48, PATCH], [47, TOR], [46, IB_LEAF], [45, MGMT_SW], ...at([34, 26, 18, 10], gpu), [9, CONSOLE]];
+/**
+ * GPU cabinet: patch panel, ToR, InfiniBand leaf, and management switch up top; four 8U GPU servers; console below;
+ * and four 2U Gen 13 CPU nodes (the cluster's data prep, login, and services) in the 8 RU under the console.
+ */
+const gpuRack = (gpu: Dev): [number, Dev][] => [[48, PATCH], [47, TOR], [46, IB_LEAF], [45, MGMT_SW], ...at([34, 26, 18, 10], gpu), [9, CONSOLE], ...at([1, 3, 5, 7], GEN13)];
 /** CPU cabinet: patch panel, ToR, and management switch up top; 2U Cloudflare Gen 12 or Gen 13 nodes filled from the bottom. */
 const cpuRack = (servers: number, node: Dev): [number, Dev][] => [[48, PATCH], [47, TOR], [46, MGMT_SW], ...at(evens(2, servers), node)];
 /** Storage cabinet: network up top; 2U NVMe servers in the middle of the rack. */
@@ -48,8 +51,8 @@ const computeRack42 = (node: Dev, nodes = 16): [number, Dev][] => [
   [42, TOR], [41, TOR], [40, MGMT_SW], [39, PATCH], [38, PATCH],
   ...at([...evens(4, 8), ...evens(22, 8)].slice(0, nodes), node),
 ];
-/** 42 RU GPU cluster cabinet: patch panel, ToR, InfiniBand leaf, and management switch up top; four 8U GPU servers; console below. */
-const gpuRack42 = (gpu: Dev): [number, Dev][] => [[42, PATCH], [41, TOR], [40, IB_LEAF], [39, MGMT_SW], ...at([30, 22, 14, 6], gpu), [5, CONSOLE]];
+/** 42 RU GPU cluster cabinet: as above, with two Gen 13 CPU nodes in the 4 RU under the console. */
+const gpuRack42 = (gpu: Dev): [number, Dev][] => [[42, PATCH], [41, TOR], [40, IB_LEAF], [39, MGMT_SW], ...at([30, 22, 14, 6], gpu), [5, CONSOLE], ...at([1, 3], GEN13)];
 
 /**
  * SEA04: 20 cabinets of 48 RU in two rows, laid out the way a production hall grows.
@@ -57,11 +60,11 @@ const gpuRack42 = (gpu: Dev): [number, Dev][] => [[42, PATCH], [41, TOR], [40, I
  * Row A  R01       Network core (MDA): fiber patch panels, core switches, management switch, KVM, console
  *        R02-R05   CPU compute: 14x Gen 12 nodes each (R02-R03 are the oldest batch, out of warranty)
  *        R06       Storage: 8x Dell R7625 NVMe
- *        R07-R10   GPU pod 1: 4x NVIDIA DGX H100 each (16 DGX, 128 GPUs)
- * Row B  R11       GPU pod 2: 4x Supermicro 8-GPU H100
+ *        R07-R10   GPU pod 1: 4x NVIDIA DGX H100 each (16 DGX, 128 GPUs), plus 4 Gen 13 CPU nodes each
+ * Row B  R11       GPU pod 2: 4x Supermicro 8-GPU H100, plus 4 Gen 13 CPU nodes
  *        R12       CPU compute, 14x Gen 12 nodes
  *        R13       Storage and management: InfiniBand and Ethernet spines, KVM, console, NVMe storage, Gen 13 head nodes
- *        R14-R16   GPU pod 2 continued: 4x Supermicro 8-GPU H100 each (16 servers, 128 GPUs)
+ *        R14-R16   GPU pod 2 continued: 4x Supermicro 8-GPU H100 each (16 servers, 128 GPUs), 4 Gen 13 CPU nodes each
  *        R17-R18   CPU compute, newest racks, still being filled (10 Gen 13 nodes each)
  *        R19       Storage: 8x Dell R7625 NVMe
  *        R20       Expansion: network and console in place, two head nodes, the rest reserved
@@ -127,8 +130,8 @@ const SJC01_LAYOUT: Record<number, Rack> = {
  *        R04-R08   Gen 13 nodes, 16 per cabinet
  * Row B  R09       Gen 13 nodes, 16
  *        R10       Gen 13 nodes, newest cabinet, still being filled (8 of 16)
- *        R11-R13   GPU cluster 1: 4x NVIDIA DGX H100 each (12 DGX, 96 GPUs)
- *        R14-R16   GPU cluster 2: 4x Supermicro 8-GPU H100 each (12 servers, 96 GPUs)
+ *        R11-R13   GPU cluster 1: 4x NVIDIA DGX H100 each (12 DGX, 96 GPUs), plus 2 Gen 13 CPU nodes each
+ *        R14-R16   GPU cluster 2: 4x Supermicro 8-GPU H100 each (12 servers, 96 GPUs), plus 2 Gen 13 CPU nodes each
  */
 const SFO02_LAYOUT: Record<number, Rack> = {
   1: {

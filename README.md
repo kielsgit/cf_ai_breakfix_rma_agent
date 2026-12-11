@@ -2,7 +2,7 @@
 
 An AI-powered break-fix and RMA agent for data center operations, built on Cloudflare.
 
-![Demo: an engineer reports a PSU failure in chat; the agent opens a vendor RMA with an SLA clock, locates the server among 20 cabinets, and walks the repair to validated; the site menu switches to SFO02 with its 42 RU cabinets and six GPU cluster cabinets; a GPU failure opens an NVIDIA RMA and pages on-call; one button produces the weekly business review and vendor scorecard with CSV and Google Sheets export; the report is emailed and scheduled weekly; and the Admin page lists, edits, and removes the emailed reports](docs/demo.gif)
+![Demo: an engineer reports a PSU failure in chat; the agent opens a vendor RMA with an SLA clock, locates the server among 20 cabinets, and walks the repair to validated; the site menu switches to SFO02 with its 42 RU cabinets and six GPU cluster cabinets, each with GPU servers and CPU nodes; a GPU failure opens an NVIDIA RMA and pages on-call; one button produces the weekly business review and vendor scorecard with CSV and Google Sheets export; the report is emailed and scheduled weekly; and the Admin page lists, edits, and removes the emailed reports](docs/demo.gif)
 
 *42-second walkthrough, recorded on a local build with the mock sites (email delivery is simulated there). Try it live at the link below.*
 
@@ -72,20 +72,22 @@ flowchart TD
 
 The asset records, and the rack elevations drawn from them, come from a dcTrack-style DCIM export (`src/dcim.ts`). Each device carries the DCIM fields **Name**, **Class**, **Row**, **Serial Number**, **IP Address**, **Hostname**, **Cabinet**, **U Position**, **RU Height**, **Make**, **Model**, and **Warranty End**. The demo site starts from a mock export (`mockDcimExport` in `src/data.ts`) that goes through the same importer as a real one.
 
-**SEA04 is a 20-cabinet hall** (48 RU each, 239 devices) in two rows, laid out the way a production site grows:
+**SEA04 is a 20-cabinet hall** (48 RU each, 271 devices) in two rows, laid out the way a production site grows:
 
 | Row | Cabinets | Role | Devices |
 |---|---|---|---|
 | A | R01 | Network core | 8 fiber patch panels, 2 Arista core switches, management switch, Raritan KVM, Lantronix console |
 | A | R02-R05 | CPU compute | 14x Cloudflare Gen 12 nodes (2U1N) each; R02-R03 are the oldest batch, out of warranty |
 | A | R06 | Storage | 8x Dell PowerEdge R7625 NVMe (2U) |
-| A | R07-R10 | GPU pod 1 | 4x NVIDIA DGX H100 (8U) each: 16 DGX, 128 GPUs |
-| B | R11, R14-R16 | GPU pod 2 | 4x Supermicro SYS-821GE-TNHR 8-GPU H100 (8U) each: 16 servers, 128 GPUs |
+| A | R07-R10 | GPU pod 1 | 4x NVIDIA DGX H100 (8U) each: 16 DGX, 128 GPUs; plus 4x Gen 13 CPU nodes (U1-8) each |
+| B | R11, R14-R16 | GPU pod 2 | 4x Supermicro SYS-821GE-TNHR 8-GPU H100 (8U) each: 16 servers, 128 GPUs; plus 4x Gen 13 CPU nodes (U1-8) each |
 | B | R12 | CPU compute | 14x Gen 12 nodes |
 | B | R13 | Storage and management | 2x QM9700 InfiniBand spines, 2x Arista Ethernet spines, management switch, KVM, console, 4x R7625 NVMe, 2x Gen 13 head nodes |
 | B | R17-R18 | CPU compute | Newest racks, still being filled: 10x Gen 13 nodes each |
 | B | R19 | Storage | 8x Dell R7625 NVMe |
 | B | R20 | Expansion | Network and console in place, 2 head nodes, the rest reserved |
+
+The GPU cabinets also hold Gen 13 CPU nodes in the rack units under the console server (4 per cabinet in SEA04, 2 in SFO02): the cluster's data preparation, login, and services nodes, so each GPU pod has CPU compute beside its GPU servers. They are ordinary Gen 13 nodes, so repairs, spares, and RMAs on them work like any other.
 
 Every compute, GPU, and storage cabinet has its top-of-rack network at the top: a fiber patch panel, an Arista ToR, an NVIDIA QM9700 InfiniBand leaf in GPU cabinets, and an Arista management switch.
 
@@ -123,9 +125,9 @@ Pick a site from the **Site** menu above the cabinet jump menu. Each site is its
 
 | Site | Cabinets | Devices | What is in it |
 |---|---|---|---|
-| SEA04 (Seattle) | 20 x 48 RU | 239 | Gen 12 and Gen 13 compute, storage, and two GPU pods (above) |
+| SEA04 (Seattle) | 20 x 48 RU | 271 | Gen 12 and Gen 13 compute, storage, and two GPU pods (above) |
 | SJC01 (San Jose) | 10 x 42 RU | 192 | Network core, 3 cabinets of Gen 12 nodes, 6 of Gen 13 nodes (the newest, R10, is part filled) |
-| SFO02 (San Francisco) | 16 x 42 RU | 252 | Network core with InfiniBand and Ethernet spines, 2 Gen 12 and 7 Gen 13 compute cabinets (R10 part filled), and **6 GPU cluster cabinets** (R11-R13 NVIDIA DGX H100, R14-R16 Supermicro 8-GPU H100; 24 servers, 192 GPUs) |
+| SFO02 (San Francisco) | 16 x 42 RU | 264 | Network core with InfiniBand and Ethernet spines, 2 Gen 12 and 7 Gen 13 compute cabinets (R10 part filled), and **6 GPU cluster cabinets** (R11-R13 NVIDIA DGX H100, R14-R16 Supermicro 8-GPU H100; 24 servers, 192 GPUs, plus 2 Gen 13 CPU nodes in each GPU cabinet) |
 
 SJC01 and SFO02 compute cabinets follow the 42 RU rack elevation example: two ToR switches (U41-42), an out-of-band management switch (U40), two fiber patch panels (U38-39), 8 x 2U nodes in U22-37, U20-21 open for airflow and the colocation power budget, 8 x 2U nodes in U4-19, and U1-3 left for power whips (the PDUs are zero-U). Cabinet height is per site (`src/sites.ts`), and the DCIM import checks devices against that site's height.
 
