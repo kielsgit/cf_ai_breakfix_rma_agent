@@ -86,6 +86,8 @@ flowchart TD
   K -- "no (second time)" --> M[Escalate to vendor engineering, asset stays down]
 ```
 
+**Telling the agent what happened.** A step moves a repair forward and cannot be undone, so the agent only records one when the engineer's words say it happened: "the part arrived", "swapped the PSU", "burn-in passed". The model classifies the message, but a deterministic check (`assertedStep` in `src/logic.ts`) decides, so "I contacted the supplier", "the ETA is 48 hours", "not on site yet", "PSU needs to be replaced", and questions such as "did the part arrive?" never advance a repair. Information that is not a step (the vendor was contacted, an ETA, a tracking number, a delay) is saved as a note on the repair's timeline, left in place, and used when someone asks about the repair later. If the model thought a message meant a step but the words did not say so, the agent says it did not move the repair and what to say when it has happened.
+
 ## DCIM data and rack elevations
 
 ![Rack elevations](docs/elevations.png)
@@ -286,7 +288,7 @@ Workflow events: `part_received`, `part_replaced`, `validation_result` (`{"passe
 ## Tests
 
 ```bash
-npm test          # Vitest: the chat and report rate limits, DCIM import validation, asset matching, intent checks, metrics, SLA math, notification routing, report calculations, the summary number check, and CSV and TSV export
+npm test          # Vitest: which messages count as a repair step, the chat and report rate limits, DCIM import validation, asset matching, intent checks, metrics, SLA math, notification routing, report calculations, the summary number check, and CSV and TSV export
 npm run typecheck
 ```
 

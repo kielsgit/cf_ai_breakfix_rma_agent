@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { seedAssets } from "../src/data";
 import { fallbackIntent, reconcileIntent, type Intent } from "../src/llm";
+import { assertedStep, pickRepairForNote } from "../src/logic";
 import {
   availabilityPct,
   findAsset,
@@ -160,7 +161,7 @@ describe("pickRepairForEvent", () => {
 describe("reconcileIntent (checks the model's answer before acting)", () => {
   const llm = (over: Partial<Intent>): Intent => ({
     intent: "other", hostname: null, rack: null, u: null, serial: null, symptom: null, suspected_part: null,
-    step_event: null, repair_id: null, reply: null, source: "llm", ...over,
+    step_event: null, proposed_step: null, repair_id: null, reply: null, source: "llm", ...over,
   });
 
   it("turns a failure report the model called a status question into a repair", () => {
@@ -209,5 +210,105 @@ describe("review fixes", () => {
     expect(findAsset(assets, parseAssetRef("the R760 in rack 12 U6 has a bad DIMM"))?.hostname).toBe("sea04-r12-u6");
     expect(parseAssetRef("PowerEdge R7625 in SEA04-R13 U32").rack).toBe(13);
     expect(parseAssetRef("R760 throwing errors").rack).toBeUndefined();
+  });
+});
+
+
+describe("assertedStep (a step moves a repair forward, so the words must say it happened)", () => {
+  it("does not treat the messages from a real session as steps", () => {
+    // Seen live: the first of these was recorded as "part received" and the repair moved on.
+    for (const text of [
+      "I have contacted the supplier for the replacement PSU for R-0011",
+      "The part for R-0011 is not yet onsite. I am waiting for the ETA. The supplier has been contacted.",
+      "I looks like the ETA for the replacement PSU for R-0011 is 48 hours out.",
+      "Has the vendor been contacted for delivery status?",
+      "What is still needed for R-0011",
+      "sea04-r04-u10 PSU failure was seen with this system. PSU02 is needing to be replaced",
+      "PSU 2 needs to be swapped",
+      "the DIMM needs replacing",
+    ]) expect(assertedStep(text), text).toBeNull();
+  });
+
+  it("still recognizes a plain statement that the step happened", () => {
+    expect(assertedStep("the RMA part arrived for R-0004")).toBe("part_received");
+    expect(assertedStep("PSU delivered, it's on site")).toBe("part_received");
+    expect(assertedStep("the replacement showed up this morning")).toBe("part_received");
+    expect(assertedStep("swapped the PSU")).toBe("part_replaced");
+    expect(assertedStep("R-0004 part has been replaced")).toBe("part_replaced");
+    expect(assertedStep("burn-in passed, looks healthy")).toBe("validation_passed");
+    expect(assertedStep("validated, back in service")).toBe("validation_passed");
+    expect(assertedStep("validation failed again")).toBe("validation_failed");
+    expect(assertedStep("it didn't pass burn-in")).toBe("validation_failed");
+  });
+
+  it("ignores steps that are negated, expected, conditional, or asked about", () => {
+    for (const text of [
+      "the part hasn't arrived yet",
+      "part not received",
+      "still waiting for the part to be delivered",
+      "the part should arrive tomorrow",
+      "expected to arrive in 2 days",
+      "once the PSU is replaced I'll run burn-in",
+      "if validation passes I'll close it",
+      "did the part arrive?",
+      "has the PSU been replaced",
+      "when will it be delivered",
+      "I emailed the vendor to ask when it ships",
+      "tracking says it is delayed",
+    ]) expect(assertedStep(text), text).toBeNull();
+  });
+
+  it("a failed validation stays a failure even with other words around it", () => {
+    expect(assertedStep("replaced the PSU but validation failed")).toBe("validation_failed");
+    expect(assertedStep("if validation fails I'll call the vendor")).toBeNull();
+  });
+});
+
+describe("progress notes", () => {
+  const llm = (over: Partial<Intent>): Intent => ({
+    intent: "other", hostname: null, rack: null, u: null, serial: null, symptom: null, suspected_part: null,
+    step_event: null, proposed_step: null, repair_id: null, reply: null, source: "llm", ...over,
+  });
+
+  it("downgrades a model step_update the words don't support, and keeps what it proposed", () => {
+    const text = "I have contacted the supplier for the replacement PSU for R-0011";
+    const out = reconcileIntent(llm({ intent: "step_update", step_event: "part_received", repair_id: "R-0011" }), fallbackIntent(text), text);
+    expect(out).toMatchObject({ intent: "progress_note", step_event: null, proposed_step: "part_received", repair_id: "R-0011" });
+  });
+
+  it("keeps a step_update the engineer's words support, even if the model named the wrong step", () => {
+    const text = "R-0004 swapped the PSU";
+    const out = reconcileIntent(llm({ intent: "step_update", step_event: "part_received" }), fallbackIntent(text), text);
+    expect(out).toMatchObject({ intent: "step_update", step_event: "part_replaced" });
+  });
+
+  it("a question about a repair is a status question, not a note", () => {
+    const text = "Has the vendor been contacted for delivery status?";
+    const out = reconcileIntent(llm({ intent: "progress_note" }), fallbackIntent(text), text);
+    expect(out.intent).toBe("status_question");
+  });
+
+  it("the rule-based parser files vendor updates as notes, and questions as questions", () => {
+    expect(fallbackIntent("I contacted the supplier about R-0011").intent).toBe("progress_note");
+    expect(fallbackIntent("the ETA for the PSU is 48 hours").intent).toBe("progress_note");
+    expect(fallbackIntent("the part isn't onsite yet").intent).toBe("progress_note");
+    expect(fallbackIntent("has the vendor been contacted?").intent).toBe("status_question");
+    expect(fallbackIntent("sea04-r03-u6 vendor says ETA 2 days")).toMatchObject({ intent: "progress_note", hostname: "sea04-r03-u6" });
+    expect(fallbackIntent("sea04-r03-u6 PSU failure, vendor sending a part").intent).toBe("report_failure");
+    expect(fallbackIntent("What is still needed for R-0011").intent).toBe("status_question");
+    expect(fallbackIntent("when does the part arrive for R-0011").intent).toBe("status_question");
+    expect(fallbackIntent("the RMA part arrived for R-0004").intent).toBe("step_update");
+    expect(fallbackIntent("sea04-r04-u10 PSU failure").intent).toBe("report_failure");
+    expect(fallbackIntent("sea04-r04-u10 PSU failure was seen with this system. PSU02 is needing to be replaced")).toMatchObject({ intent: "report_failure", suspected_part: "psu" });
+  });
+
+  const repair = (id: string, hostname: string) => ({ id, hostname }) as Parameters<typeof pickRepairForNote>[0][number];
+  it("picks the repair a note is about: by id, by server, or the only one open", () => {
+    const two = [repair("R-0011", "sea04-r04-u10"), repair("R-0012", "sea04-r05-u4")];
+    expect(pickRepairForNote(two, { repairId: "r-0012" })?.id).toBe("R-0012");
+    expect(pickRepairForNote(two, { hostname: "SEA04-R04-U10" })?.id).toBe("R-0011");
+    expect(pickRepairForNote(two)).toBeNull(); // ambiguous: ask which
+    expect(pickRepairForNote([two[0]])?.id).toBe("R-0011");
+    expect(pickRepairForNote(two, { repairId: "R-9999" })).toBeNull();
   });
 });

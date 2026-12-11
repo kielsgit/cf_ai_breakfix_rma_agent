@@ -30,6 +30,7 @@ import {
   parseAssetRef,
   mttrMinutes,
   pickRepairForEvent,
+  pickRepairForNote,
   stageSla,
   type Asset,
   type PartType,
@@ -383,6 +384,11 @@ export class SiteAgent extends DurableObject<Env> {
           : `, ${Math.ceil(r.sla.remaining_ms / 60000)} min left on ${SLA_SHORT[r.sla.stage].toLowerCase()} SLA`
         : "";
       lines.push(`${r.id}: ${r.hostname}, ${r.part}, stage ${r.stage}${r.rma_number ? `, RMA ${r.rma_number}` : ""}${sla}.`);
+      const notes = this.sql
+        .exec<{ ts: number; message: string }>(`SELECT ts, message FROM events WHERE repair_id = ? AND message LIKE 'Engineer note: %' ORDER BY id DESC LIMIT 3`, r.id)
+        .toArray()
+        .reverse();
+      for (const n of notes) lines.push(`${r.id} note from the engineer: ${n.message.replace(/^Engineer note: /, "")}`);
     }
     return lines.join("\n");
   }
@@ -1091,6 +1097,8 @@ export class SiteAgent extends DurableObject<Env> {
       reply = await this.reportFailure(site, intent, text);
     } else if (intent.intent === "step_update" && intent.step_event) {
       reply = await this.sendStepEvent(site, intent.step_event, intent.repair_id);
+    } else if (intent.intent === "progress_note") {
+      reply = this.addProgressNote(intent, text);
     } else if (intent.intent === "status_question") {
       reply = await answerFromFacts(this.env.AI, text, this.facts(site));
     } else {
@@ -1191,6 +1199,36 @@ export class SiteAgent extends DurableObject<Env> {
     }
     this.logEvent(repair.id, `Engineer reported: ${label}`);
     return `Got it. Recorded "${label}" on ${repair.id} (${repair.hostname}).`;
+  }
+
+  /**
+   * Information about an open repair that does not move it forward: the vendor was contacted, an ETA, a delay,
+   * a tracking number. It goes in the repair's audit trail and in what the agent knows when asked about it.
+   * The stage never changes here; only a step the engineer says has happened does that.
+   */
+  private addProgressNote(intent: Intent, text: string): string {
+    const open = this.openRepairs();
+    if (open.length === 0) return "There are no open repairs right now, so I have nothing to add that to.";
+    const repair = pickRepairForNote(open, { repairId: intent.repair_id, hostname: intent.hostname });
+    if (!repair) {
+      const list = open.map((r) => `${r.id} (${r.hostname}, ${r.stage.replace(/_/g, " ")})`).join(", ");
+      return intent.repair_id
+        ? `I don't see ${intent.repair_id} among the open repairs: ${list}.`
+        : `Which repair is that note for? Open repairs: ${list}.`;
+    }
+    this.logEvent(repair.id, `Engineer note: ${text.replace(/\s+/g, " ").trim().slice(0, 300)}`);
+    const next: Record<string, string> = {
+      awaiting_part: 'tell me when the part arrives ("the part arrived")',
+      awaiting_replacement: 'tell me when it is swapped ("part replaced")',
+      awaiting_validation: 'tell me the result ("validation passed" or "validation failed")',
+    };
+    const stage = repair.stage.replace(/_/g, " ");
+    const hint = intent.proposed_step
+      ? ` I didn't move it forward, because that doesn't say the step happened. When it has, ${next[repair.stage] ?? "tell me"}.`
+      : next[repair.stage]
+        ? ` It is still ${stage}; ${next[repair.stage]}.`
+        : "";
+    return `Noted on ${repair.id} (${repair.hostname}) and added to its timeline.${hint}`;
   }
 
   // ---------- Steps called by the RepairWorkflow (RPC) ----------

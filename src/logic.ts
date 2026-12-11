@@ -203,6 +203,48 @@ export function guessPart(text: string): PartType | null {
   return null;
 }
 
+// ---------- Reading an engineer's update ----------
+
+const QUESTION = /\?\s*$|^\s*(did|does|do|has|have|is|are|was|were|when|will|can|could|should|how|what|why|who|where)\b/i;
+// "not yet", "hasn't", "still waiting": the step has NOT happened.
+const NEGATED = /\b(not|never|hasn'?t|haven'?t|isn'?t|aren'?t|wasn'?t|weren'?t|didn'?t|don'?t|yet to|still (waiting|awaiting|pending)|waiting (on|for)|awaiting|pending)\b/i;
+// "ETA", "will", "should", "once", "if": the step is expected or conditional, not done.
+const FUTURE = /\b(to be (replaced|swapped|installed|delivered|received)|needs? (a |the )?(replac|swap)\w*|eta|will|going to|gonna|expect(ed|ing|s)?|should|supposed to|scheduled|tomorrow|tonight|once|when|if|until|as soon as|by (mon|tue|wed|thu|fri|sat|sun)\w*|in \d+ ?(h|hr|hrs|hours?|days?|min|minutes?))\b/i;
+
+const FAILED = /\b(fail(ed)? validation|validation fail(ed|s)?|failed (the )?(test|tests|burn-?in)|still (failing|down|broken)|did(n'?t| not) pass|not passing)\b/i;
+const PASSED = /\b(validat(ed|ion (passed|ok|complete))|passed|healthy|back in service|burn-?in (passed|ok|complete))\b/i;
+const REPLACED = /\b(replaced|swapped|installed|changed out)\b/i;
+const RECEIVED = /\b(arrived|received|delivered|showed up|dropped off|in hand)\b|\b(part|rma|replacement|package|box|shipment)\b[^.]*\b(on[- ]?site|here)\b/i;
+
+/** Whether a message is asking something, by a trailing "?" or by how it starts ("what is", "has the part"). */
+export const looksLikeQuestion = (text: string) => QUESTION.test(text.trim());
+
+/**
+ * The repair step an engineer's message says has HAPPENED, or null. A step moves a repair forward and cannot be
+ * undone, so the words have to say so: "the part arrived" does; "I contacted the supplier", "the ETA is 48
+ * hours", "not on site yet", and "did the part arrive?" do not. The model only classifies the message; this decides.
+ */
+export function assertedStep(text: string): StepEvent | null {
+  const t = text.trim();
+  if (!t || looksLikeQuestion(t)) return null;
+  if (FAILED.test(t) && !FUTURE.test(t)) return "validation_failed";
+  if (NEGATED.test(t) || FUTURE.test(t)) return null;
+  if (PASSED.test(t)) return "validation_passed";
+  if (REPLACED.test(t)) return "part_replaced";
+  if (RECEIVED.test(t)) return "part_received";
+  return null;
+}
+
+/** The open repair a progress note is about: the one named, the one at the named server, or the only one open. */
+export function pickRepairForNote(repairs: Repair[], opts: { repairId?: string | null; hostname?: string | null } = {}): Repair | null {
+  if (opts.repairId) return repairs.find((r) => r.id.toUpperCase() === opts.repairId!.toUpperCase()) ?? null;
+  if (opts.hostname) {
+    const at = repairs.filter((r) => r.hostname.toLowerCase() === opts.hostname!.toLowerCase());
+    if (at.length === 1) return at[0];
+  }
+  return repairs.length === 1 ? repairs[0] : null;
+}
+
 /** Picks which open repair an engineer's update applies to. Returns null when it is ambiguous. */
 export function pickRepairForEvent(repairs: Repair[], event: StepEvent, repairId?: string | null): Repair | null {
   const waiting = repairs.filter((r) => r.stage === STEP_EVENTS[event]);

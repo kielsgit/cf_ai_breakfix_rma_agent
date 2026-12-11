@@ -1,11 +1,11 @@
 // Workers AI (Llama 3.3). The model reads what the engineer typed and turns it into a structured intent.
 // It never decides repair outcomes or computes metrics; the Durable Object and the Workflow do that.
 import { ungroundedNumbers } from "./report";
-import { PART_TYPES, guessPart, isPartType, isStepEvent, parseAssetRef, type PartType, type StepEvent } from "./logic";
+import { PART_TYPES, assertedStep, guessPart, isPartType, isStepEvent, looksLikeQuestion, parseAssetRef, type PartType, type StepEvent } from "./logic";
 
 export const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
-export type IntentKind = "report_failure" | "step_update" | "status_question" | "other";
+export type IntentKind = "report_failure" | "step_update" | "progress_note" | "status_question" | "other";
 
 export interface Intent {
   intent: IntentKind;
@@ -16,6 +16,8 @@ export interface Intent {
   symptom: string | null;
   suspected_part: PartType | null;
   step_event: StepEvent | null;
+  /** A step the model thought the message meant but the words don't say happened. Offered back to the engineer, never acted on. */
+  proposed_step: StepEvent | null;
   repair_id: string | null;
   reply: string | null;
   source: "llm" | "fallback";
@@ -29,7 +31,7 @@ export interface ChatTurn {
 const INTENT_SCHEMA = {
   type: "object",
   properties: {
-    intent: { type: "string", enum: ["report_failure", "step_update", "status_question", "other"] },
+    intent: { type: "string", enum: ["report_failure", "step_update", "progress_note", "status_question", "other"] },
     hostname: { type: ["string", "null"] },
     rack: { type: ["integer", "null"] },
     u: { type: ["integer", "null"] },
@@ -50,7 +52,8 @@ function systemPrompt(site: string, openRepairs: string): string {
   return `You are the break-fix assistant for data center site ${site}. On-site engineers report hardware failures and repair progress in chat.
 Return ONLY a JSON object that matches the schema. Classify the latest message:
 - report_failure: a new hardware problem on a server. Extract hostname (format ${site.toLowerCase()}-r<rack>-u<u>), or rack and U position, or serial (format SN-...). Put the symptom in the engineer's words. Pick suspected_part from: ${PART_TYPES.join(", ")}. Use null when unsure.
-- step_update: progress on an open repair. step_event is part_received (RMA part arrived), part_replaced (part swapped), validation_passed, or validation_failed. Set repair_id (format R-0001) if the engineer names one or only one repair fits.
+- step_update: the engineer says a step HAS HAPPENED on an open repair. step_event is part_received (the RMA part has arrived), part_replaced (the part has been swapped), validation_passed, or validation_failed. Set repair_id (format R-0001) if the engineer names one or only one repair fits.
+- progress_note: information about an open repair that does NOT move it to the next step: the vendor or supplier was contacted, an ETA, a tracking number, a delay, "not here yet", or a comment. Contacting the vendor is never part_received. Set repair_id the same way.
 - status_question: asks about availability, open repairs, spares, SLAs, MTTR, or a specific repair.
 - other: anything else.
 A message that names a server and describes a symptom (won't POST, amber light, errors, down, overheating, link flapping) is ALWAYS report_failure, even if it mentions a part. status_question is only for questions about the site or an existing repair.
@@ -60,6 +63,9 @@ Examples:
 "rack 11 U6 is throwing ECC errors on DIMM B2" -> {"intent":"report_failure","rack":11,"u":6,"symptom":"throwing ECC errors on DIMM B2","suspected_part":"dimm"}
 "the RMA part arrived for R-0004" -> {"intent":"step_update","step_event":"part_received","repair_id":"R-0004"}
 "burn-in passed" -> {"intent":"step_update","step_event":"validation_passed"}
+"I contacted the supplier about the PSU for R-0004" -> {"intent":"progress_note","repair_id":"R-0004"}
+"the ETA for the part is 48 hours" -> {"intent":"progress_note"}
+"the part isn't onsite yet" -> {"intent":"progress_note"}
 "how many PSU spares do we have?" -> {"intent":"status_question"}
 Open repairs right now: ${openRepairs || "none"}.`;
 }
@@ -67,7 +73,7 @@ Open repairs right now: ${openRepairs || "none"}.`;
 function asIntent(raw: Record<string, unknown>): Intent {
   const kind = raw.intent;
   const intent: IntentKind =
-    kind === "report_failure" || kind === "step_update" || kind === "status_question" ? kind : "other";
+    kind === "report_failure" || kind === "step_update" || kind === "progress_note" || kind === "status_question" ? kind : "other";
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : null);
   const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
   return {
@@ -79,28 +85,33 @@ function asIntent(raw: Record<string, unknown>): Intent {
     symptom: str(raw.symptom),
     suspected_part: isPartType(raw.suspected_part) ? raw.suspected_part : null,
     step_event: isStepEvent(raw.step_event) ? raw.step_event : null,
+    proposed_step: null,
     repair_id: str(raw.repair_id)?.toUpperCase() ?? null,
     reply: str(raw.reply)?.slice(0, 400) ?? null, // the model's own words are shown to users, so keep them short
     source: "llm",
   };
 }
 
+const NOTE_WORDS = /\b(contacted|called|emailed|spoke|chased|followed up|eta|tracking|delayed?|backordered|vendor|supplier|rma)\b/;
+const SYMPTOM_WORDS = /\b(post|power|fail(s|ed|ure|ing)?|down|errors?|amber|light|temp\w*|overheat\w*|flap\w*|ecc|fault\w*|dead|offline|won'?t|not working|boot\w*|crash\w*|hang\w*|smoke|burn\w*|noise|beep\w*)\b/;
+
 /** Rule-based parser. Used when Workers AI is unreachable (for example in local dev without login). */
 export function fallbackIntent(text: string): Intent {
   const t = text.toLowerCase();
   const ref = parseAssetRef(text);
   const repairId = text.match(/\bR-\d{4}\b/i)?.[0].toUpperCase() ?? null;
-  let step_event: StepEvent | null = null;
-  if (/\b(fail(ed)? validation|validation fail(ed)?|still (failing|down|broken))\b/.test(t)) step_event = "validation_failed";
-  else if (/\b(validat(ed|ion passed)|passed|healthy|back in service|burn-?in (passed|ok))\b/.test(t)) step_event = "validation_passed";
-  else if (/\b(replaced|swapped|installed)\b/.test(t)) step_event = "part_replaced";
-  else if (/\b(arrived|received|delivered)\b/.test(t)) step_event = "part_received";
+  const step_event = assertedStep(text);
 
   const hasAsset = Boolean(ref.hostname || ref.serial || ref.name || ref.ip || (ref.rack != null && ref.u != null));
   let intent: IntentKind = "other";
+  const isQuestion = looksLikeQuestion(text);
   if (step_event) intent = "step_update";
   else if (/\b(availability|status|mttr|open repairs?|spares?|sla|how many|summary)\b/.test(t)) intent = "status_question";
+  else if (hasAsset && !isQuestion && NOTE_WORDS.test(t) && !SYMPTOM_WORDS.test(t)) intent = "progress_note"; // "sea04-r03-u6 vendor says ETA 2 days"
   else if (hasAsset) intent = "report_failure";
+  else if (isQuestion && (repairId || /\b(vendor|supplier|rma|part|eta|repair|contacted)\b/.test(t))) intent = "status_question";
+  // No step happened, but it is about a repair: the vendor was contacted, an ETA, a delay, a tracking number.
+  else if (!isQuestion && (repairId || /\b(contacted|called|emailed|spoke|chased|followed up|eta|tracking|delayed?|backordered|vendor|supplier|rma|waiting)\b|\b(not|isn'?t|hasn'?t|haven'?t)\b[^.]*\b(yet|here|on[- ]?site|arrived|received)\b/.test(t))) intent = "progress_note";
 
   return {
     intent,
@@ -111,6 +122,7 @@ export function fallbackIntent(text: string): Intent {
     symptom: intent === "report_failure" ? text.trim() : null,
     suspected_part: guessPart(text),
     step_event,
+    proposed_step: null,
     repair_id: repairId,
     reply: null,
     source: "fallback",
@@ -129,8 +141,20 @@ export function reconcileIntent(llm: Intent, rules: Intent, text: string): Inten
     out.intent = "report_failure";
     out.reply = null;
   }
-  if (out.intent === "step_update" && !out.step_event) out.step_event = rules.step_event;
-  if (out.intent === "step_update" && !out.step_event) out.intent = rules.intent;
+  if (out.intent === "step_update") {
+    // The model only classifies. Whether a step has happened is decided by the engineer's words, because a step
+    // moves the repair forward and cannot be undone ("I contacted the supplier" is not "the part arrived").
+    const asserted = assertedStep(text);
+    if (asserted) {
+      out.step_event = asserted;
+    } else {
+      out.proposed_step = out.step_event ?? null;
+      out.step_event = null;
+      out.intent = "progress_note";
+    }
+  }
+  // A question is never an update, and an update the model called a status question or "other" is still a note.
+  if (out.intent === "progress_note" && looksLikeQuestion(text)) out.intent = "status_question";
   out.hostname ??= rules.hostname;
   out.serial ??= rules.serial;
   if (out.rack == null && out.u == null) {
