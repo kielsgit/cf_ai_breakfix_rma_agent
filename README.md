@@ -64,6 +64,25 @@ flowchart TD
   K -- "no (second time)" --> M[Escalate to vendor engineering, asset stays down]
 ```
 
+## DCIM data and rack elevations
+
+![Rack elevations](docs/elevations.png)
+
+The asset records, and the rack elevations drawn from them, come from a dcTrack-style DCIM export (`src/dcim.ts`). Each device carries the DCIM fields **Name**, **Serial Number**, **IP Address**, **Hostname**, **Cabinet**, **U Position**, **RU Height**, **Make**, **Model**, and **Warranty End**. The demo site starts from a mock export (`mockDcimExport` in `src/data.ts`) that goes through the same importer as a real one.
+
+- **48 RU cabinets**, with RU numbers up the left side (1 at the bottom). Each device sits at its U Position and spans its RU Height; empty RUs show as open slots, and device color shows its status.
+- **Device label** defaults to the DCIM **Name**; the menu to the right of the racks switches every label to **Serial Number**, **IP Address**, or **Hostname**. The choice is remembered in the browser. Hover a device for all of its fields; click it to start a report about it.
+- **Engineers can name a device any way the DCIM knows it**: hostname, serial, Name (`CMP-SEA04-029`), management IP (`10.40.12.18`), or cabinet and U.
+- **Imports are validated before anything changes**: required fields, U Position and RU Height within 1 to 48, nothing running past the top of a 48 RU rack, no overlapping devices in a cabinet, no duplicate Names, serials, or hostnames, valid IPv4 addresses and dates. Any error rejects the whole import, and imports are refused while repairs are open so no repair loses its record.
+
+```bash
+curl -X POST https://<your-worker>/api/sites/SEA04/dcim \
+  -H "Content-Type: application/json" \
+  -d '{"source":"dcTrack export 2026-12-10","items":[{"Name":"CMP-SEA04-001","Serial Number":"SN-SEA040001","IP Address":"10.40.10.2","Hostname":"sea04-r10-u2","Cabinet":"SEA04-R10","U Position":2,"RU Height":2,"Make":"Dell","Model":"PowerEdge R760","Warranty End":"2025-06-30"}]}'
+```
+
+**Production next step:** a scheduled sync (a Cron Trigger) that pulls items from the dcTrack REST API, runs them through the same validation, and writes repair status changes back to DCIM.
+
 ## Notifications
 
 Every event is routed by a small, unit-tested rule set (`src/notify.ts`): notify the one owner who can act, on a channel that matches the urgency, and page only when it's urgent.
@@ -131,6 +150,7 @@ SLA targets start at 5 minutes for part delivery and 10 minutes each for replace
 | GET (WebSocket) | `/api/sites/:site/ws` | Real-time chat and state. Send `{"type":"chat","text":"..."}` or `{"type":"action","repairId":"R-0004","event":"part_replaced"}`. |
 | GET | `/api/sites/:site/state` | Current site state as JSON. |
 | POST | `/api/sites/:site/chat` | `{"text":"..."}`, returns the agent's reply. Handy for testing with curl. |
+| POST | `/api/sites/:site/dcim` | `{"source":"...","items":[...]}` or a bare list of dcTrack-style items. Validates, then replaces the site's device records. |
 | POST | `/api/sites/:site/sla` | `{"awaiting_part":240,"awaiting_replacement":120,"awaiting_validation":60}` in minutes (1 to 10080). Same as the SLA settings panel. |
 | POST | `/api/sites/:site/reset` | Restores the mock site and cancels open repair workflows. |
 
@@ -139,7 +159,7 @@ Workflow events: `part_received`, `part_replaced`, `validation_result` (`{"passe
 ## Tests
 
 ```bash
-npm test          # Vitest: asset matching, intent checks, metrics, per-stage SLA math and input, notification routing and warning timing
+npm test          # Vitest: DCIM import validation, asset matching, intent checks, metrics, SLA math, notification routing
 npm run typecheck
 ```
 
@@ -153,6 +173,7 @@ src/site.ts      SiteAgent Durable Object: SQLite state, chat handling, RPC step
 src/workflow.ts  RepairWorkflow: the durable repair process
 src/llm.ts       Workers AI prompts, JSON schema, and the offline fallback parser
 src/notify.ts    Notification routing rules and 75% warning timing (unit tested)
+src/dcim.ts      DCIM export import and validation: fields, 48 RU limit, overlaps (unit tested)
 src/logic.ts     Deterministic logic and metrics (unit tested)
 src/data.ts      Mock site: 35 servers in 4 racks, spares, and repair history
 pages/           Chat UI (Cloudflare Pages)
@@ -165,7 +186,7 @@ PROMPTS.md       AI-assisted development prompt history
 - No authentication. A production version would sit behind Cloudflare Access with per-site roles.
 - Vendor RMAs are simulated. Next step: open RMAs through vendor APIs and pull tracking for the part.
 - SLA targets are per site and per stage. Next step: per-vendor contract SLAs (for example 4-hour onsite versus next business day) and a vendor scorecard built from the missed-SLA records.
-- DCIM data is seeded. Next step: sync from a source of truth such as NetBox through its API, and write status changes back.
+- DCIM data comes from a mock export or the import endpoint. Next step: a scheduled sync from the dcTrack REST API (or NetBox), with repair status written back.
 - Voice input through Cloudflare Realtime for hands-busy work in the cage.
 - Decommission path: when a part is beyond economic repair, hand the asset to a decommission workflow with chain of custody and ITAD certificates.
 

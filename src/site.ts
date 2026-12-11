@@ -3,7 +3,8 @@
 // audit trail, and chat history. It also hosts the real-time chat over WebSockets and starts and
 // signals the repair Workflows.
 import { DurableObject } from "cloudflare:workers";
-import { SEED_HISTORY, SEED_SPARES, seedAssets } from "./data";
+import { SEED_HISTORY, SEED_SPARES, mockDcimExport, seedAssets } from "./data";
+import { RACK_UNITS, importDcim } from "./dcim";
 import { answerFromFacts, extractIntent, type ChatTurn, type Intent } from "./llm";
 import { ROUTING_RULES, isCriticalAsset, route, warningTime, type Channel, type NotifyEvent, type Urgency } from "./notify";
 import {
@@ -19,6 +20,7 @@ import {
   formatMinutes,
   guessPart,
   inWarranty,
+  parseAssetRef,
   mttrMinutes,
   pickRepairForEvent,
   stageSla,
@@ -90,7 +92,7 @@ export class SiteAgent extends DurableObject<Env> {
     const ddl = [
       `CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)`,
       `CREATE TABLE IF NOT EXISTS assets (serial TEXT PRIMARY KEY, hostname TEXT UNIQUE, rack INTEGER, u INTEGER,
-        height INTEGER, model TEXT, vendor TEXT, status TEXT, warranty_end TEXT)`,
+        height INTEGER, model TEXT, vendor TEXT, status TEXT, warranty_end TEXT, name TEXT, ip TEXT)`,
       `CREATE TABLE IF NOT EXISTS spares (part TEXT PRIMARY KEY, qty INTEGER)`,
       `CREATE TABLE IF NOT EXISTS repairs (id TEXT PRIMARY KEY, workflow_id TEXT, serial TEXT, hostname TEXT,
         symptom TEXT, part TEXT, stage TEXT, path TEXT, rma_number TEXT, rma_opened_at INTEGER,
@@ -109,6 +111,13 @@ export class SiteAgent extends DurableObject<Env> {
     for (const col of [`breached_stages TEXT DEFAULT ''`, `stage_started_at INTEGER`, `stage_sla_minutes INTEGER`, `warned_stage_at INTEGER`]) {
       try {
         this.sql.exec(`ALTER TABLE repairs ADD COLUMN ${col}`);
+      } catch {
+        /* column already exists */
+      }
+    }
+    for (const col of [`name TEXT`, `ip TEXT`]) {
+      try {
+        this.sql.exec(`ALTER TABLE assets ADD COLUMN ${col}`);
       } catch {
         /* column already exists */
       }
@@ -144,15 +153,13 @@ export class SiteAgent extends DurableObject<Env> {
   /** Seeds the mock site on first use. */
   private ensureSeeded(site: string) {
     this.ensureSla();
-    if (this.meta("site")) return;
+    if (this.meta("site")) {
+      this.backfillDcimFields(site);
+      return;
+    }
     const now = Date.now();
     const assets = seedAssets(site);
-    for (const a of assets) {
-      this.sql.exec(
-        `INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        a.serial, a.hostname, a.rack, a.u, a.height, a.model, a.vendor, a.status, a.warranty_end,
-      );
-    }
+    for (const a of assets) this.insertAsset(a);
     for (const [part, qty] of Object.entries(SEED_SPARES)) this.sql.exec(`INSERT INTO spares VALUES (?, ?)`, part, qty);
     let n = 0;
     for (const h of SEED_HISTORY) {
@@ -171,6 +178,25 @@ export class SiteAgent extends DurableObject<Env> {
     }
     this.setMeta("site", site.toUpperCase());
     this.setMeta("repair_seq", String(n));
+    this.setMeta("dcim_source", "Mock dcTrack export");
+    this.setMeta("dcim_synced_at", String(now));
+  }
+
+  /** Sites created before Name and IP were tracked get them from the same mock DCIM export, matched by serial. */
+  private backfillDcimFields(site: string) {
+    const missing = (this.sql.exec(`SELECT COUNT(*) AS n FROM assets WHERE name IS NULL`).toArray()[0] as { n: number }).n;
+    if (!missing) return;
+    for (const a of importDcim(mockDcimExport(site), site).assets) {
+      this.sql.exec(`UPDATE assets SET name = ?, ip = ? WHERE serial = ? AND name IS NULL`, a.name, a.ip, a.serial);
+    }
+    if (!this.meta("dcim_source")) this.setMeta("dcim_source", "Mock dcTrack export");
+  }
+
+  private insertAsset(a: Asset) {
+    this.sql.exec(
+      `INSERT INTO assets (serial, hostname, rack, u, height, model, vendor, status, warranty_end, name, ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      a.serial, a.hostname, a.rack, a.u, a.height, a.model, a.vendor, a.status, a.warranty_end, a.name, a.ip,
+    );
   }
 
   private assets(): Asset[] {
@@ -252,6 +278,7 @@ export class SiteAgent extends DurableObject<Env> {
       messages: (this.sql.exec(`SELECT * FROM messages ORDER BY id DESC LIMIT 40`).toArray() as unknown as ChatMessage[]).reverse(),
       notifications: this.sql.exec(`SELECT * FROM notifications ORDER BY id DESC LIMIT 25`).toArray() as unknown as NotificationRow[],
       routing_rules: ROUTING_RULES,
+      dcim: { source: this.meta("dcim_source"), synced_at: Number(this.meta("dcim_synced_at")) || null, rack_units: RACK_UNITS },
       delivery: this.slackUrl() ? "slack" : "simulated",
     };
   }
@@ -344,6 +371,29 @@ export class SiteAgent extends DurableObject<Env> {
       .exec(`SELECT role, content FROM messages WHERE kind = 'chat' ORDER BY id DESC LIMIT 6`)
       .toArray() as unknown as ChatTurn[];
     return rows.reverse();
+  }
+
+  // ---------- DCIM import ----------
+
+  /**
+   * Replaces the site's asset records with a dcTrack-style export, after validating it.
+   * Refused while repairs are open, so no repair loses the record it points to.
+   */
+  async importDcimExport(site: string, items: unknown, source = "dcTrack export") {
+    this.ensureSeeded(site);
+    const open = this.openRepairs();
+    if (open.length) return { ok: false as const, errors: [`Close or cancel open repairs first (${open.map((r) => r.id).join(", ")}).`] };
+    const { assets, errors } = importDcim(items, site);
+    if (errors.length) return { ok: false as const, errors: errors.slice(0, 25) };
+    this.sql.exec(`DELETE FROM assets`);
+    for (const a of assets) this.insertAsset(a);
+    const now = Date.now();
+    this.setMeta("dcim_source", source.slice(0, 80));
+    this.setMeta("dcim_synced_at", String(now));
+    const racks = [...new Set(assets.map((a) => a.rack))].sort((a, b) => a - b);
+    this.say(`DCIM records updated from ${source}: ${assets.length} devices in ${racks.length} cabinets.`, "step");
+    this.broadcastState(site);
+    return { ok: true as const, imported: assets.length, cabinets: racks };
   }
 
   // ---------- Notifications ----------
@@ -506,7 +556,7 @@ export class SiteAgent extends DurableObject<Env> {
       const p = JSON.parse(pending) as { serial: string; symptom: string };
       reply = await this.openRepair(site, p.serial, p.symptom, (intent.suspected_part ?? guessPart(text))!);
     } else if (intent.intent === "report_failure") {
-      reply = await this.reportFailure(site, intent);
+      reply = await this.reportFailure(site, intent, text);
     } else if (intent.intent === "step_update" && intent.step_event) {
       reply = await this.sendStepEvent(site, intent.step_event, intent.repair_id);
     } else if (intent.intent === "status_question") {
@@ -519,10 +569,13 @@ export class SiteAgent extends DurableObject<Env> {
     return reply;
   }
 
-  private async reportFailure(site: string, intent: Intent): Promise<string> {
-    const asset = findAsset(this.assets(), intent);
+  private async reportFailure(site: string, intent: Intent, text: string): Promise<string> {
+    // The model's fields first; then anything in the text it didn't extract, such as a DCIM Name or an IP address.
+    const fromText = parseAssetRef(text);
+    const asset = findAsset(this.assets(), intent) ?? findAsset(this.assets(), fromText);
     if (!asset) {
-      const named = intent.hostname ?? intent.serial ?? (intent.rack != null && intent.u != null ? `rack ${intent.rack} U${intent.u}` : null);
+      const named =
+        intent.hostname ?? intent.serial ?? fromText.name ?? fromText.ip ?? (intent.rack != null && intent.u != null ? `rack ${intent.rack} U${intent.u}` : null);
       if (named) return `I can't find ${named} in the DCIM records for ${site.toUpperCase()}. Check the hostname, serial, or rack and U.`;
       return intent.reply ?? `Which server? Give me the hostname (for example ${site.toLowerCase()}-r12-u18) or the rack and U position.`;
     }
@@ -553,8 +606,12 @@ export class SiteAgent extends DurableObject<Env> {
     this.logEvent(id, `Repair opened from chat: ${symptom}`);
     await this.env.REPAIR_WORKFLOW.create({ id: workflowId, params: { site: site.toUpperCase(), repairId: id } satisfies RepairParams });
     await this.notify(site, id, "repair_opened");
-    const warranty = inWarranty(asset, now) ? `in warranty until ${asset.warranty_end}` : `OUT of warranty since ${asset.warranty_end}`;
-    return `Opened ${id} for ${asset.hostname} (${asset.vendor} ${asset.model}, ${asset.serial}). Suspected part: ${part.toUpperCase()}. Asset is ${warranty}. The repair workflow is verifying the DCIM record and checking spares now.`;
+    const warranty = !asset.warranty_end
+      ? "of unknown warranty status (no Warranty End in DCIM)"
+      : inWarranty(asset, now)
+        ? `in warranty until ${asset.warranty_end}`
+        : `OUT of warranty since ${asset.warranty_end}`;
+    return `Opened ${id} for ${asset.hostname} (${asset.name}, ${asset.vendor} ${asset.model}, ${asset.serial}). Suspected part: ${part.toUpperCase()}. Asset is ${warranty}. The repair workflow is verifying the DCIM record and checking spares now.`;
   }
 
   private async sendStepEvent(site: string, event: StepEvent, repairId?: string | null): Promise<string> {

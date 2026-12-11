@@ -63,19 +63,35 @@
         <table id="routing-rules" class="rules-table"></table>
       </details>
       <div id="notifications" class="notifications"></div>
-      <div class="two-col">
-        <div>
-          <h2>Racks</h2>
-          <div id="racks" class="racks"></div>
+      <div class="rack-head">
+        <h2>Rack elevations</h2>
+        <span id="dcim-source" class="hint"></span>
+      </div>
+      <div class="rack-view">
+        <div id="racks" class="racks"></div>
+        <aside class="rack-controls">
+          <label for="rack-label">Device label</label>
+          <select id="rack-label">
+            <option value="name">Name</option>
+            <option value="serial">Serial Number</option>
+            <option value="ip">IP Address</option>
+            <option value="hostname">Hostname</option>
+          </select>
           <div class="legend">
-            <span><i class="st in_service"></i>in service</span>
-            <span><i class="st in_repair"></i>in repair</span>
-            <span><i class="st down"></i>down</span>
+            <span><i class="st in_service"></i>In service</span>
+            <span><i class="st in_repair"></i>In repair</span>
+            <span><i class="st down"></i>Down</span>
+            <span><i class="st vacant"></i>Empty RU</span>
           </div>
-        </div>
+          <p class="hint">RU numbers run up the left of each cabinet, 1 at the bottom. Click a device to report a problem with it.</p>
+        </aside>
+      </div>
+      <div class="two-col">
         <div>
           <h2>Spares on site</h2>
           <table id="spares" class="spares"></table>
+        </div>
+        <div>
           <h2>Recently closed</h2>
           <div id="closed-repairs" class="closed"></div>
         </div>

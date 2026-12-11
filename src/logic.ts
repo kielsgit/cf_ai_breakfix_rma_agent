@@ -6,9 +6,12 @@ export type PartType = (typeof PART_TYPES)[number];
 
 export type AssetStatus = "in_service" | "degraded" | "in_repair" | "down";
 
+/** A device record, mapped from the DCIM export (see src/dcim.ts). */
 export interface Asset {
   serial: string;
   hostname: string;
+  name: string; // the DCIM "Name" field
+  ip: string | null; // management IP address
   rack: number;
   u: number;
   height: number;
@@ -114,11 +117,13 @@ export function isPartType(x: unknown): x is PartType {
 export interface AssetRef {
   serial?: string | null;
   hostname?: string | null;
+  name?: string | null;
+  ip?: string | null;
   rack?: number | null;
   u?: number | null;
 }
 
-/** Finds the asset by serial, then hostname, then rack and U position (inside the asset's height). */
+/** Finds the asset by serial, hostname, DCIM Name, or IP, then by rack and U position (inside the asset's height). */
 export function findAsset(assets: Asset[], ref: AssetRef): Asset | null {
   if (ref.serial) {
     const s = ref.serial.trim().toUpperCase();
@@ -128,6 +133,15 @@ export function findAsset(assets: Asset[], ref: AssetRef): Asset | null {
   if (ref.hostname) {
     const h = ref.hostname.trim().toLowerCase();
     const hit = assets.find((a) => a.hostname.toLowerCase() === h);
+    if (hit) return hit;
+  }
+  if (ref.name) {
+    const n = ref.name.trim().toUpperCase();
+    const hit = assets.find((a) => a.name?.toUpperCase() === n);
+    if (hit) return hit;
+  }
+  if (ref.ip) {
+    const hit = assets.find((a) => a.ip === ref.ip!.trim());
     if (hit) return hit;
   }
   if (ref.rack != null && ref.u != null) {
@@ -144,6 +158,10 @@ export function parseAssetRef(text: string): AssetRef {
   if (host) ref.hostname = host[1].toLowerCase();
   const serial = text.match(/\b(SN-[A-Z0-9]{6,})\b/i);
   if (serial) ref.serial = serial[1].toUpperCase();
+  const name = text.match(/\b([A-Z]{3}-[A-Z]{3}\d{2}-\d{3})\b/i);
+  if (name) ref.name = name[1].toUpperCase();
+  const ip = text.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
+  if (ip) ref.ip = ip[1];
   const rack = text.match(/\b(?:rack|r)\s*-?\s*(\d{1,3})\b/i);
   const u = text.match(/\bu\s*-?\s*(\d{1,2})\b/i);
   if (rack) ref.rack = Number(rack[1]);
@@ -215,7 +233,7 @@ export function stageSla(repair: Repair, now: number): SlaState | null {
 }
 
 export function inWarranty(asset: Asset, now: number): boolean {
-  return Date.parse(asset.warranty_end + "T23:59:59Z") >= now;
+  return Boolean(asset.warranty_end) && Date.parse(asset.warranty_end + "T23:59:59Z") >= now;
 }
 
 /** 45 -> "45 min", 240 -> "4 h", 1530 -> "1 d 1 h 30 min". */

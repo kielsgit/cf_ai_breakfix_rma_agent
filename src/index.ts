@@ -18,8 +18,8 @@ export default {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
 
-    // /api/sites/:site/(ws|state|chat|sla|reset)
-    const m = url.pathname.match(/^\/api\/sites\/([A-Za-z]{3}\d{2})\/(ws|state|chat|sla|reset)$/);
+    // /api/sites/:site/(ws|state|chat|sla|dcim|reset)
+    const m = url.pathname.match(/^\/api\/sites\/([A-Za-z]{3}\d{2})\/(ws|state|chat|sla|dcim|reset)$/);
     if (!m) {
       if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
       return env.ASSETS.fetch(request); // the Pages UI, for local dev on one origin
@@ -47,6 +47,14 @@ export default {
         if (request.method !== "POST") return json({ error: "POST required" }, 405);
         const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
         const result = await stub.setSlaTargets(site, body);
+        return json(result, result.ok ? 200 : 400);
+      }
+      case "dcim": {
+        if (request.method !== "POST") return json({ error: "POST required" }, 405);
+        const body = (await request.json().catch(() => null)) as { items?: unknown; source?: string } | unknown[] | null;
+        const items = Array.isArray(body) ? body : body?.items;
+        const source = !Array.isArray(body) && typeof body?.source === "string" ? body.source : "dcTrack export";
+        const result = await stub.importDcimExport(site, items, source);
         return json(result, result.ok ? 200 : 400);
       }
       case "reset":

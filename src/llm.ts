@@ -95,7 +95,7 @@ export function fallbackIntent(text: string): Intent {
   else if (/\b(replaced|swapped|installed)\b/.test(t)) step_event = "part_replaced";
   else if (/\b(arrived|received|delivered)\b/.test(t)) step_event = "part_received";
 
-  const hasAsset = Boolean(ref.hostname || ref.serial || (ref.rack != null && ref.u != null));
+  const hasAsset = Boolean(ref.hostname || ref.serial || ref.name || ref.ip || (ref.rack != null && ref.u != null));
   let intent: IntentKind = "other";
   if (step_event) intent = "step_update";
   else if (/\b(availability|status|mttr|open repairs?|spares?|sla|how many|summary)\b/.test(t)) intent = "status_question";

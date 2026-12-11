@@ -163,17 +163,62 @@ function renderRepairs() {
     .join("");
 }
 
+// ---------- Rack elevations (drawn from the DCIM records) ----------
+
+const LABEL_FIELDS = { name: "Name", serial: "Serial Number", ip: "IP Address", hostname: "Hostname" };
+let labelField = "name";
+try {
+  const saved = localStorage.getItem("rackLabel");
+  if (saved && LABEL_FIELDS[saved]) labelField = saved;
+} catch {
+  /* storage unavailable: keep the default */
+}
+
 function renderRacks() {
+  const units = (state.dcim && state.dcim.rack_units) || 48;
   const racks = {};
   state.assets.forEach((a) => (racks[a.rack] ||= []).push(a));
+  $("rack-label").value = labelField;
+  const synced = state.dcim && state.dcim.synced_at ? ` · synced ${dateTime(state.dcim.synced_at)}` : "";
+  $("dcim-source").textContent = `From DCIM: ${(state.dcim && state.dcim.source) || "asset records"} · ${state.assets.length} devices · ${units} RU cabinets${synced}`;
+
   $("racks").innerHTML = Object.entries(racks)
-    .map(([rack, assets]) => `<div class="rack"><div class="rack-title">Rack ${rack}</div>${assets
-      .slice()
-      .reverse()
-      .map((a) => `<button class="node ${a.status} ${a.height > 2 ? "gpu" : ""}" data-host="${esc(a.hostname)}" title="${esc(a.vendor)} ${esc(a.model)} · ${esc(a.serial)} · warranty to ${esc(a.warranty_end)}">U${a.u} ${a.height > 2 ? "GPU" : ""}</button>`)
-      .join("")}</div>`)
+    .sort(([a], [b]) => Number(a) - Number(b))
+    .map(([rack, devices]) => {
+      const used = new Set();
+      devices.forEach((d) => { for (let ru = d.u; ru < d.u + d.height; ru++) used.add(ru); });
+      // Row 1 of the grid is the top of the cabinet (RU 48); RU 1 is the bottom row.
+      const ruLabels = Array.from({ length: units }, (_, i) => {
+        const ru = units - i;
+        return `<div class="ru ${used.has(ru) ? "used" : ""}" style="grid-row:${i + 1}">${ru}</div>`;
+      }).join("");
+      const devs = devices
+        .map((d) => {
+          const top = units - (d.u + d.height - 1) + 1;
+          const label = d[labelField] || "(not in DCIM)";
+          const span = d.height > 1 ? `U${d.u}-U${d.u + d.height - 1}` : `U${d.u}`;
+          const tip = [d.name, `${d.vendor} ${d.model}`, d.serial, d.ip, d.hostname, `${span} (${d.height} RU)`, d.warranty_end && `warranty to ${d.warranty_end}`, d.status.replace("_", " ")]
+            .filter(Boolean).join(" · ");
+          const sub = d.height >= 3 ? `<span class="sub">${esc(d.model)}</span>` : "";
+          return `<button class="dev ${d.status}" style="grid-row:${top} / span ${d.height}" data-host="${esc(d.hostname)}" title="${esc(tip)}"><span class="lbl">${esc(label)}</span>${sub}</button>`;
+        })
+        .join("");
+      const cabinet = `${state.site}-R${rack}`;
+      return `<div class="rack"><div class="rack-title">${esc(cabinet)}<span>${units} RU</span></div>
+        <div class="elev"><div class="slots"></div>${ruLabels}${devs}</div></div>`;
+    })
     .join("");
 }
+
+$("rack-label").addEventListener("change", (e) => {
+  labelField = LABEL_FIELDS[e.target.value] ? e.target.value : "name";
+  try {
+    localStorage.setItem("rackLabel", labelField);
+  } catch {
+    /* storage unavailable: the choice lasts for this page view */
+  }
+  if (state) renderRacks();
+});
 
 function renderSpares() {
   $("spares").innerHTML = Object.entries(state.spares)
@@ -347,7 +392,7 @@ document.body.addEventListener("click", (e) => {
     action.disabled = true;
     send({ type: "action", repairId: action.dataset.repair, event: action.dataset.event });
   }
-  const node = e.target.closest("button[data-host]");
+  const node = e.target.closest("[data-host]");
   if (node) {
     $("chat-input").value = `${node.dataset.host} `;
     $("chat-input").focus();
