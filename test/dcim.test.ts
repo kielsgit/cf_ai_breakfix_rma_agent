@@ -17,7 +17,7 @@ describe("importDcim", () => {
     expect(new Set(assets.map((a) => a.rack))).toEqual(new Set(Array.from({ length: 20 }, (_, i) => i + 1)));
     expect(assets.every((a) => a.u >= 1 && a.u + a.height - 1 <= RACK_UNITS)).toBe(true);
     expect(assets.find((a) => a.hostname === "sea04-r12-u18")).toMatchObject({
-      name: "SEA04-R12-CMP09", kind: "compute", ip: "10.40.12.18", vendor: "Dell", model: "PowerEdge R760", rack: 12, u: 18, height: 2,
+      name: "SEA04-R12-NODE09", kind: "compute", ip: "10.40.12.18", vendor: "Cloudflare", model: expect.stringContaining("Gen 12"), rack: 12, u: 18, height: 2,
     });
     expect(assets.find((a) => a.hostname === "sea04-r10-u10")).toMatchObject({ kind: "gpu", vendor: "NVIDIA", height: 8 });
     expect(assets.find((a) => a.name === "SEA04-R13-IBSPINE01")).toMatchObject({ kind: "network", u: 45, hostname: "sea04-r13-ibspine01" });
@@ -79,7 +79,7 @@ describe("importDcim", () => {
 describe("finding a device by its DCIM Name or IP", () => {
   const { assets } = importDcim(mockDcimExport("SEA04"), "SEA04");
   it("matches the Name field and the management IP from chat text", () => {
-    expect(findAsset(assets, parseAssetRef("SEA04-R12-CMP09 has an amber PSU light"))?.hostname).toBe("sea04-r12-u18");
+    expect(findAsset(assets, parseAssetRef("SEA04-R12-NODE09 has an amber PSU light"))?.hostname).toBe("sea04-r12-u18");
     expect(findAsset(assets, parseAssetRef("10.40.10.10 stopped responding"))?.hostname).toBe("sea04-r10-u10");
     expect(findAsset(assets, parseAssetRef("SEA04-R13-IBSPINE01 port 12 has low light levels"))?.kind).toBe("network");
     expect(findAsset(assets, parseAssetRef("sea04-r10-ibleaf01 is flapping"))?.name).toBe("SEA04-R10-IBLEAF01");

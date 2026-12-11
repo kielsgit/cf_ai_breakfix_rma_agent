@@ -2,7 +2,7 @@
 
 An AI-powered break-fix and RMA agent for data center operations, built on Cloudflare.
 
-![Demo: an engineer reports a PSU failure in chat; the agent opens a Dell RMA with an SLA clock, locates the server among 20 cabinets, and walks the repair to validated; the site menu switches to SFO02 with its 42 RU cabinets and six GPU cluster cabinets; a GPU failure opens an NVIDIA RMA and pages on-call; one button produces the weekly business review and vendor scorecard with CSV and Google Sheets export; the report is emailed and scheduled weekly; and the Admin page lists, edits, and removes the emailed reports](docs/demo.gif)
+![Demo: an engineer reports a PSU failure in chat; the agent opens a vendor RMA with an SLA clock, locates the server among 20 cabinets, and walks the repair to validated; the site menu switches to SFO02 with its 42 RU cabinets and six GPU cluster cabinets; a GPU failure opens an NVIDIA RMA and pages on-call; one button produces the weekly business review and vendor scorecard with CSV and Google Sheets export; the report is emailed and scheduled weekly; and the Admin page lists, edits, and removes the emailed reports](docs/demo.gif)
 
 *42-second walkthrough, recorded on a local build with the mock sites (email delivery is simulated there). Try it live at the link below.*
 
@@ -77,19 +77,19 @@ The asset records, and the rack elevations drawn from them, come from a dcTrack-
 | Row | Cabinets | Role | Devices |
 |---|---|---|---|
 | A | R01 | Network core | 8 fiber patch panels, 2 Arista core switches, management switch, Raritan KVM, Lantronix console |
-| A | R02-R05 | CPU compute | 14x Dell PowerEdge R760 (2U) each; R02-R03 are the oldest batch, out of warranty |
+| A | R02-R05 | CPU compute | 14x Cloudflare Gen 12 nodes (2U1N) each; R02-R03 are the oldest batch, out of warranty |
 | A | R06 | Storage | 8x Dell PowerEdge R7625 NVMe (2U) |
 | A | R07-R10 | GPU pod 1 | 4x NVIDIA DGX H100 (8U) each: 16 DGX, 128 GPUs |
 | B | R11, R14-R16 | GPU pod 2 | 4x Supermicro SYS-821GE-TNHR 8-GPU H100 (8U) each: 16 servers, 128 GPUs |
-| B | R12 | CPU compute | 14x Dell R760 |
-| B | R13 | Storage and management | 2x QM9700 InfiniBand spines, 2x Arista Ethernet spines, management switch, KVM, console, 4x R7625 NVMe, 2x R760 head nodes |
-| B | R17-R18 | CPU compute | Newest racks, still being filled: 10x Dell R760 each |
+| B | R12 | CPU compute | 14x Gen 12 nodes |
+| B | R13 | Storage and management | 2x QM9700 InfiniBand spines, 2x Arista Ethernet spines, management switch, KVM, console, 4x R7625 NVMe, 2x Gen 13 head nodes |
+| B | R17-R18 | CPU compute | Newest racks, still being filled: 10x Gen 13 nodes each |
 | B | R19 | Storage | 8x Dell R7625 NVMe |
 | B | R20 | Expansion | Network and console in place, 2 head nodes, the rest reserved |
 
 Every compute, GPU, and storage cabinet has its top-of-rack network at the top: a fiber patch panel, an Arista ToR, an NVIDIA QM9700 InfiniBand leaf in GPU cabinets, and an Arista management switch.
 
-The site also starts with ten closed repairs from the last month, spread across the hall and across vendors and device classes: five in the last week, so the weekly report has something to show (a PSU RMA on a Dell server, an NVMe drive, a GPU RMA on a Supermicro server and another on a DGX where each vendor missed its delivery SLA, and a DIMM), and five earlier (an InfiniBand leaf optic in R10, an NVMe drive in R13, a DIMM in R03, a fan in a Supermicro GPU server in R15, and a head node power supply RMA in R13). **Recently closed** and MTTR are meaningful on first load. Each closed repair shows the device's DCIM Name and class, the symptom, make and model, spare or RMA number, time to repair, and any SLA it missed.
+The site also starts with ten closed repairs from the last month, spread across the hall and across vendors and device classes: five in the last week, so the weekly report has something to show (a PSU RMA on a Gen 12 node, an NVMe drive, a GPU RMA on a Supermicro server and another on a DGX where each vendor missed its delivery SLA, and a DIMM), and five earlier (an InfiniBand leaf optic in R10, an NVMe drive in R13, a DIMM in R03, a fan in a Supermicro GPU server in R15, and a head node power supply RMA in R13). **Recently closed** and MTTR are meaningful on first load. Each closed repair shows the device's DCIM Name and class, the symptom, make and model, spare or RMA number, time to repair, and any SLA it missed.
 
 Device classes (DCIM **Class**): GPU Server, Server, Storage, Network, Management, and Passive. Passive items such as patch panels have no hostname or IP, can't be opened as repairs, and don't count toward availability. Makes and models are real products used to make the layout realistic; serials, names, and IPs are fictional.
 
@@ -101,7 +101,7 @@ Device classes (DCIM **Class**): GPU Server, Server, Storage, Network, Managemen
 - **Color shows the device class** (GPU, CPU, storage, network, management, passive); a thick amber or red left edge and a dot show a device in repair or down.
 - **Highlight by class**: click classes in the legend to highlight those devices in every cabinet and fade the rest (pick several, or **Show all classes** to clear). Each class shows its device count and how many are out of service, for example Network: 13, 1 out.
 - **Device label** defaults to the DCIM **Name**; the menu to the right of the racks switches every label to **Serial Number**, **IP Address**, **Hostname**, **Make**, or **Model**. The choice is remembered in the browser. Hover a device for all of its fields; click it to start a report about it.
-- **Engineers can name a device any way the DCIM knows it**: hostname, serial, Name (`SEA04-R12-CMP09`, `SEA04-R13-IBSPINE01`), management IP (`10.40.12.18`), or cabinet and U.
+- **Engineers can name a device any way the DCIM knows it**: hostname, serial, Name (`SEA04-R12-NODE09`, `SEA04-R13-IBSPINE01`), management IP (`10.40.12.18`), or cabinet and U.
 - **Imports are validated before anything changes**: required fields, U Position and RU Height within 1 to 48, nothing running past the top of a 48 RU rack, no overlapping devices in a cabinet, no duplicate Names, serials, or hostnames, valid IPv4 addresses and dates. Any error rejects the whole import, and imports are refused while repairs are open so no repair loses its record.
 
 Replacing a site's records is an admin action. Set an admin token as a Worker secret, and the import then requires it (without one, the endpoint is open, which is fine for local development only). Imports are limited to 500 items and 120 characters per field.
@@ -111,7 +111,7 @@ npx wrangler secret put ADMIN_TOKEN
 curl -X POST https://<your-worker>/api/sites/SEA04/dcim \
   -H "Authorization: Bearer <ADMIN_TOKEN>" \
   -H "Content-Type: application/json" \
-  -d '{"source":"dcTrack export 2026-12-10","items":[{"Name":"SEA04-R12-CMP01","Class":"Server","Serial Number":"SN-SEA040001","IP Address":"10.40.12.2","Hostname":"sea04-r12-u2","Cabinet":"SEA04-R12","U Position":2,"RU Height":2,"Make":"Dell","Model":"PowerEdge R760","Warranty End":"2026-06-30"}]}'
+  -d '{"source":"dcTrack export 2026-12-10","items":[{"Name":"SEA04-R12-NODE01","Class":"Server","Serial Number":"SN-SEA040001","IP Address":"10.40.12.2","Hostname":"sea04-r12-u2","Cabinet":"SEA04-R12","U Position":2,"RU Height":2,"Make":"Cloudflare","Model":"Gen 12 2U1N (single socket, 2U chassis)","Warranty End":"2026-06-30"}]}'
 ```
 
 **Production next step:** a scheduled sync (a Cron Trigger) that pulls items from the dcTrack REST API, runs them through the same validation, and writes repair status changes back to DCIM.
@@ -122,13 +122,13 @@ Pick a site from the **Site** menu above the cabinet jump menu. Each site is its
 
 | Site | Cabinets | Devices | What is in it |
 |---|---|---|---|
-| SEA04 (Seattle) | 20 x 48 RU | 239 | CPU, storage, and two GPU pods (above) |
+| SEA04 (Seattle) | 20 x 48 RU | 239 | Gen 12 and Gen 13 compute, storage, and two GPU pods (above) |
 | SJC01 (San Jose) | 10 x 42 RU | 192 | Network core, 3 cabinets of Gen 12 nodes, 6 of Gen 13 nodes (the newest, R10, is part filled) |
 | SFO02 (San Francisco) | 16 x 42 RU | 252 | Network core with InfiniBand and Ethernet spines, 2 Gen 12 and 7 Gen 13 compute cabinets (R10 part filled), and **6 GPU cluster cabinets** (R11-R13 NVIDIA DGX H100, R14-R16 Supermicro 8-GPU H100; 24 servers, 192 GPUs) |
 
 SJC01 and SFO02 compute cabinets follow the 42 RU rack elevation example: two ToR switches (U41-42), an out-of-band management switch (U40), two fiber patch panels (U38-39), 8 x 2U nodes in U22-37, U20-21 open for airflow and the colocation power budget, 8 x 2U nodes in U4-19, and U1-3 left for power whips (the PDUs are zero-U). Cabinet height is per site (`src/sites.ts`), and the DCIM import checks devices against that site's height.
 
-The nodes are Cloudflare's 2U1N homogeneous servers. Gen 13 uses the published configuration: one AMD EPYC 9965 (192 cores), 768 GB DDR5, 3 x 7.68 TB E1.S NVMe, and dual 100 GbE. The Gen 12 post gives the 2U1N chassis but no final configuration, so Gen 12 nodes are labeled by generation only. Neither post names the chassis maker, so "Cloudflare" is the vendor used for RMAs; change `GEN12` and `GEN13` in `src/data.ts` to use a real one.
+The nodes are Cloudflare's 2U1N homogeneous servers, and SEA04's CPU compute and head nodes use them too (Gen 12 in R02-R05 and R12, Gen 13 in R17-R18 and the head nodes); its GPU servers and NVMe storage keep their Dell, NVIDIA, and Supermicro models. Gen 13 uses the published configuration: one AMD EPYC 9965 (192 cores), 768 GB DDR5, 3 x 7.68 TB E1.S NVMe, and dual 100 GbE. The Gen 12 post gives the 2U1N chassis but no final configuration, so Gen 12 nodes are labeled by generation only. Neither post names the chassis maker, so "Cloudflare" is the vendor used for RMAs; change `GEN12` and `GEN13` in `src/data.ts` to use a real one.
 
 ## Notifications
 

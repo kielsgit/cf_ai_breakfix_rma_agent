@@ -18,14 +18,13 @@ const CONSOLE: Dev = { cls: "Management", make: "Lantronix", model: "SLC 8000 co
 const KVM: Dev = { cls: "Management", make: "Raritan", model: "Dominion KX III KVM over IP", ru: 1, role: "KVM" };
 const DGX: Dev = { cls: "GPU Server", make: "NVIDIA", model: "DGX H100 (8x H100 SXM5)", ru: 8, role: "DGX" };
 const SMC_GPU: Dev = { cls: "GPU Server", make: "Supermicro", model: "SYS-821GE-TNHR (8x H100 SXM5)", ru: 8, role: "GPU" };
-const R760: Dev = { cls: "Server", make: "Dell", model: "PowerEdge R760", ru: 2, role: "CMP" };
-const R760_HEAD: Dev = { ...R760, cls: "Management", role: "HEAD" };
 const R7625_NVME: Dev = { cls: "Storage", make: "Dell", model: "PowerEdge R7625 (24x NVMe)", ru: 2, role: "NVME" };
 const CORE: Dev = { ...TOR, role: "CORE" };
 // Cloudflare's own 2U1N compute nodes. Specs are from Cloudflare's Gen 12 and Gen 13 blog posts; the chassis
 // maker is not named there, so "Cloudflare" stands in as the vendor for RMAs. Change it here if yours differs.
 const GEN13: Dev = { cls: "Server", make: "Cloudflare", model: "Gen 13 2U1N (EPYC 9965 192-core, 768 GB DDR5, 3x 7.68 TB E1.S, 2x 100GbE)", ru: 2, role: "NODE" };
 const GEN12: Dev = { cls: "Server", make: "Cloudflare", model: "Gen 12 2U1N (single socket, 2U chassis)", ru: 2, role: "NODE" };
+const HEAD: Dev = { ...GEN13, cls: "Management", role: "HEAD" };
 
 type Rack = { row: "A" | "B"; devices: [number, Dev][]; warranty?: string };
 
@@ -34,8 +33,8 @@ const evens = (from: number, count: number) => Array.from({ length: count }, (_,
 
 /** GPU cabinet: patch panel, ToR, InfiniBand leaf, and management switch up top; four 8U GPU servers; console below. */
 const gpuRack = (gpu: Dev): [number, Dev][] => [[48, PATCH], [47, TOR], [46, IB_LEAF], [45, MGMT_SW], ...at([34, 26, 18, 10], gpu), [9, CONSOLE]];
-/** CPU cabinet: patch panel, ToR, and management switch up top; 2U servers filled from the bottom. */
-const cpuRack = (servers: number): [number, Dev][] => [[48, PATCH], [47, TOR], [46, MGMT_SW], ...at(evens(2, servers), R760)];
+/** CPU cabinet: patch panel, ToR, and management switch up top; 2U Cloudflare Gen 12 or Gen 13 nodes filled from the bottom. */
+const cpuRack = (servers: number, node: Dev): [number, Dev][] => [[48, PATCH], [47, TOR], [46, MGMT_SW], ...at(evens(2, servers), node)];
 /** Storage cabinet: network up top; 2U NVMe servers in the middle of the rack. */
 const storageRack = (nodes: number): [number, Dev][] => [[48, PATCH], [47, TOR], [46, MGMT_SW], ...at(evens(22, nodes), R7625_NVME)];
 
@@ -56,45 +55,45 @@ const gpuRack42 = (gpu: Dev): [number, Dev][] => [[42, PATCH], [41, TOR], [40, I
  * SEA04: 20 cabinets of 48 RU in two rows, laid out the way a production hall grows.
  *
  * Row A  R01       Network core (MDA): fiber patch panels, core switches, management switch, KVM, console
- *        R02-R05   CPU compute: 14x Dell R760 each (R02-R03 are the oldest batch, out of warranty)
+ *        R02-R05   CPU compute: 14x Gen 12 nodes each (R02-R03 are the oldest batch, out of warranty)
  *        R06       Storage: 8x Dell R7625 NVMe
  *        R07-R10   GPU pod 1: 4x NVIDIA DGX H100 each (16 DGX, 128 GPUs)
  * Row B  R11       GPU pod 2: 4x Supermicro 8-GPU H100
- *        R12       CPU compute
- *        R13       Storage and management: InfiniBand and Ethernet spines, KVM, console, NVMe storage, head nodes
+ *        R12       CPU compute, 14x Gen 12 nodes
+ *        R13       Storage and management: InfiniBand and Ethernet spines, KVM, console, NVMe storage, Gen 13 head nodes
  *        R14-R16   GPU pod 2 continued: 4x Supermicro 8-GPU H100 each (16 servers, 128 GPUs)
- *        R17-R18   CPU compute, newest racks, still being filled (10 servers each)
+ *        R17-R18   CPU compute, newest racks, still being filled (10 Gen 13 nodes each)
  *        R19       Storage: 8x Dell R7625 NVMe
  *        R20       Expansion: network and console in place, two head nodes, the rest reserved
  *
  * Top-of-rack network sits at the top of each cabinet; open RU is left for growth and cable management.
  */
 const SEA04_LAYOUT: Record<number, Rack> = {  1: { row: "A", devices: [...at([48, 47, 46, 45, 39, 38, 37, 36], PATCH), [44, CORE], [43, CORE], [42, MGMT_SW], [41, KVM], [40, CONSOLE]] },
-  2: { row: "A", devices: cpuRack(14), warranty: "2026-06-30" },
-  3: { row: "A", devices: cpuRack(14), warranty: "2026-06-30" },
-  4: { row: "A", devices: cpuRack(14) },
-  5: { row: "A", devices: cpuRack(14) },
+  2: { row: "A", devices: cpuRack(14, GEN12), warranty: "2026-06-30" },
+  3: { row: "A", devices: cpuRack(14, GEN12), warranty: "2026-06-30" },
+  4: { row: "A", devices: cpuRack(14, GEN12) },
+  5: { row: "A", devices: cpuRack(14, GEN12) },
   6: { row: "A", devices: storageRack(8) },
   7: { row: "A", devices: gpuRack(DGX) },
   8: { row: "A", devices: gpuRack(DGX) },
   9: { row: "A", devices: gpuRack(DGX) },
   10: { row: "A", devices: gpuRack(DGX) },
   11: { row: "B", devices: gpuRack(SMC_GPU) },
-  12: { row: "B", devices: cpuRack(14) },
+  12: { row: "B", devices: cpuRack(14, GEN12) },
   13: {
     row: "B",
     devices: [
       [48, PATCH], [47, PATCH], [46, IB_SPINE], [45, IB_SPINE], [44, ETH_SPINE], [43, ETH_SPINE], [42, MGMT_SW], [41, KVM], [40, CONSOLE],
-      ...at([36, 34, 32, 30], R7625_NVME), ...at([24, 22], R760_HEAD),
+      ...at([36, 34, 32, 30], R7625_NVME), ...at([24, 22], HEAD),
     ],
   },
   14: { row: "B", devices: gpuRack(SMC_GPU) },
   15: { row: "B", devices: gpuRack(SMC_GPU) },
   16: { row: "B", devices: gpuRack(SMC_GPU) },
-  17: { row: "B", devices: cpuRack(10) },
-  18: { row: "B", devices: cpuRack(10) },
+  17: { row: "B", devices: cpuRack(10, GEN13) },
+  18: { row: "B", devices: cpuRack(10, GEN13) },
   19: { row: "B", devices: storageRack(8) },
-  20: { row: "B", devices: [[48, PATCH], [47, TOR], [46, MGMT_SW], [40, CONSOLE], ...at([24, 22], R760_HEAD)] },
+  20: { row: "B", devices: [[48, PATCH], [47, TOR], [46, MGMT_SW], [40, CONSOLE], ...at([24, 22], HEAD)] },
 };
 
 /**

@@ -85,3 +85,18 @@ describe("sites", () => {
     expect(new Set(ips).size).toBe(ips.length);
   });
 });
+
+describe("SEA04 compute", () => {
+  it("runs Gen 12 and Gen 13 nodes instead of Dell servers; storage and GPU servers keep their models", () => {
+    const assets = seedAssets("SEA04");
+    const compute = assets.filter((a) => a.kind === "compute");
+    expect(compute).toHaveLength(14 * 5 + 10 * 2);
+    expect(compute.every((a) => a.vendor === "Cloudflare" && /^Gen 1[23] /.test(a.model))).toBe(true);
+    expect(new Set(compute.filter((a) => a.rack <= 12).map((a) => /Gen (\d+)/.exec(a.model)![1]))).toEqual(new Set(["12"]));
+    expect(new Set(compute.filter((a) => a.rack >= 17).map((a) => /Gen (\d+)/.exec(a.model)![1]))).toEqual(new Set(["13"]));
+    expect(assets.filter((a) => a.kind === "management" && /HEAD/.test(a.name)).every((a) => /Gen 13/.test(a.model))).toBe(true);
+    expect(assets.some((a) => /R760/.test(a.model))).toBe(false);
+    expect(assets.filter((a) => a.kind === "storage").every((a) => a.vendor === "Dell")).toBe(true);
+    expect(assets.filter((a) => a.kind === "gpu").map((a) => a.vendor).sort().filter((v, i, x) => x.indexOf(v) === i)).toEqual(["NVIDIA", "Supermicro"]);
+  });
+});
