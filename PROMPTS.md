@@ -174,3 +174,9 @@ Between the build and the next change, I asked the AI for help deploying, in a s
 **Result:** The AI added **Make** and **Model** to the Device label menu, alongside Name, Serial Number, IP Address, and Hostname. When labels show the model, the second line on tall devices shows the make and RU height instead of repeating the model.
 
 **Checks for prompts 12 and 13:** 44 unit tests passing (updated for the new layout, plus tests for passive devices, device classes, and critical devices); a browser test of all six label options on a compute server, a DGX, and a patch panel; chat tests for a GPU page with an NVIDIA RMA, an InfiniBand spine optic with a page and a spare, a DIMM on an out-of-warranty server, and a patch panel report being declined; and upgrade tests from the deployed version with and without an open repair. The screenshot check led to a smaller font on 1U devices so their names fit.
+
+## 14. SLA settings button bug
+
+> Clicking the SLA Setting button does nothing
+
+**Result:** The AI reproduced it in a headless browser. The panel did open, but at the top of the right-hand column; with that column scrolled down to the rack elevations, it opened about 700 pixels above the visible area. The fix scrolls the panel into view and puts the cursor in the first field when it opens. The browser test now confirms the panel is visible whether the column is at the top or scrolled to the racks.

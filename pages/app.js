@@ -318,6 +318,12 @@ function openSlaPanel(open) {
   $("sla-toggle").setAttribute("aria-expanded", String(open));
   setSlaStatus("");
   if (open && state) renderSlaFields();
+  if (open) {
+    // The panel sits at the top of the right-hand column; if that column is scrolled down to the racks,
+    // bring the panel into view so opening it is never invisible.
+    $("sla-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+    $("sla-panel").querySelector("input")?.focus({ preventScroll: true });
+  }
 }
 
 $("sla-toggle").addEventListener("click", () => openSlaPanel($("sla-panel").hidden));
