@@ -301,3 +301,11 @@ a.linkbtn { color: var(--ink); }
 .site-pick label { font-size: 12px; font-weight: 600; color: var(--muted); }
 .site-pick select { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); min-width: 180px; }
 .site-chips { display: contents; }
+
+/* Full label on hover */
+.rack-tip { position: fixed; z-index: 9999; max-width: 340px; padding: 8px 10px; border-radius: 6px; background: #1d2433; color: #fff; font-size: 12px; line-height: 1.35; pointer-events: none; box-shadow: 0 6px 20px rgba(16, 24, 40, .3); }
+.rack-tip b { display: block; font-size: 13px; overflow-wrap: anywhere; }
+.rack-tip span { display: block; opacity: .85; overflow-wrap: anywhere; }
+.rack-tip span.d { opacity: .65; font-size: 11px; }
+.rack-tip[hidden] { display: none; }
+@media print { .rack-tip { display: none !important; } }

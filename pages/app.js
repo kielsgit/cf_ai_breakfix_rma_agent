@@ -241,6 +241,7 @@ function cabinetName(rack) {
 }
 
 function renderRacks() {
+  hideRackTip(); // the devices under the pointer are about to be replaced
   const units = (state.dcim && state.dcim.rack_units) || 48;
   const scroller = $("racks");
   const keepLeft = scroller.scrollLeft; // a state update shouldn't jump the view back to the first cabinet
@@ -276,7 +277,7 @@ function renderRacks() {
         const dot = d.status === "in_repair" || d.status === "down" ? '<i class="dot"></i>' : "";
         const host = d.kind === "passive" ? "" : `data-host="${esc(d.hostname || d.name)}"`;
         const focus = classFilter.size === 0 ? "" : classFilter.has(d.kind) ? "hl" : "dim";
-        return `<button class="dev ${d.kind} st-${d.status} ${d.height === 1 ? "h1" : ""} ${focus}" style="grid-row:${top} / span ${d.height}" ${host} title="${esc(tip)}">${dot}<span class="lbl">${esc(label)}</span>${sub}</button>`;
+        return `<button class="dev ${d.kind} st-${d.status} ${d.height === 1 ? "h1" : ""} ${focus}" style="grid-row:${top} / span ${d.height}" ${host} title="${esc(tip)}" data-tip="${esc(tip)}">${dot}<span class="lbl">${esc(label)}</span>${sub}</button>`;
       })
       .join("");
     return `<div class="rack" id="cab-${rack}" data-rack="${rack}"><div class="rack-title">${esc(cabinetName(rack))}<span>${units} RU</span></div><div class="rack-role">${cabinetRole(devices, units)}</div>
@@ -302,6 +303,65 @@ function renderRacks() {
   }
   updateRackRange();
 }
+
+// ---------- Full label on hover ----------
+// A device's label is cut off with "…" when it doesn't fit. Hovering (or focusing) a device whose label, or the
+// model line under it, is cut off shows it in full straight away, with the device's details. Labels that fit
+// keep the browser's own tooltip, so nothing is shown twice.
+let rackTip = null;
+let tipDev = null;
+const isCut = (el) => !!el && el.scrollWidth > el.clientWidth + 1;
+
+function hideRackTip() {
+  if (rackTip) rackTip.hidden = true;
+  if (tipDev) {
+    if (tipDev.dataset.tip) tipDev.title = tipDev.dataset.tip; // give the browser tooltip back
+    tipDev = null;
+  }
+}
+
+function showRackTip(dev) {
+  const lbl = dev.querySelector(".lbl");
+  const sub = dev.querySelector(".sub");
+  if (!isCut(lbl) && !isCut(sub)) return;
+  if (!rackTip) {
+    rackTip = document.createElement("div");
+    rackTip.className = "rack-tip";
+    rackTip.setAttribute("role", "tooltip");
+    document.body.appendChild(rackTip);
+  }
+  const details = (dev.dataset.tip || "").split(" · ").filter(Boolean);
+  rackTip.innerHTML = `<b>${esc(lbl.textContent)}</b>${isCut(sub) ? `<span>${esc(sub.textContent)}</span>` : ""}${details.map((t) => `<span class="d">${esc(t)}</span>`).join("")}`;
+  dev.removeAttribute("title"); // the browser's own tooltip would repeat this one
+  tipDev = dev;
+  rackTip.hidden = false;
+  // Beside the device, flipped to stay on screen.
+  const r = dev.getBoundingClientRect();
+  const t = rackTip.getBoundingClientRect();
+  let x = r.right + 8;
+  if (x + t.width > innerWidth - 8) x = Math.max(8, r.left - t.width - 8);
+  const y = Math.min(Math.max(8, r.top + r.height / 2 - t.height / 2), Math.max(8, innerHeight - t.height - 8));
+  rackTip.style.left = `${x}px`;
+  rackTip.style.top = `${y}px`;
+}
+
+(() => {
+  const racksEl = $("racks");
+  const devOf = (e) => (e.target instanceof Element ? e.target.closest(".dev") : null);
+  racksEl.addEventListener("mouseover", (e) => {
+    const dev = devOf(e);
+    if (dev && dev !== tipDev) { hideRackTip(); showRackTip(dev); }
+  });
+  racksEl.addEventListener("mouseout", (e) => {
+    const dev = devOf(e);
+    if (dev && !(e.relatedTarget instanceof Element && dev.contains(e.relatedTarget))) hideRackTip();
+  });
+  racksEl.addEventListener("focusin", (e) => { const dev = devOf(e); if (dev) showRackTip(dev); });
+  racksEl.addEventListener("focusout", hideRackTip);
+  racksEl.addEventListener("click", hideRackTip);
+  document.addEventListener("scroll", hideRackTip, true); // any scroll moves the device away from the tip
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideRackTip(); });
+})();
 
 /** "Showing SEA04-R05 to R09 of 20" for the cabinets currently in view; keeps the jump menu in step. */
 function updateRackRange() {
