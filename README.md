@@ -6,6 +6,8 @@ On-site engineers report hardware failures in plain language ("sea04-r12-u18 won
 
 All data is mock data for a fictional site (SEA04). No real company data, serials, or credentials.
 
+**Live demo:** https://cf-ai-breakfix-rma-agent.pages.dev (chat UI on Cloudflare Pages). **Worker API:** https://cf-ai-breakfix-rma-agent.kielsemail.workers.dev
+
 ![Break-Fix & RMA Agent UI](docs/screenshot.png)
 
 ## Why this problem
