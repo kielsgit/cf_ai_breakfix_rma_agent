@@ -16,7 +16,7 @@ Production hardware availability depends on how fast a failed server goes from "
 
 - **One record per repair** with a timestamped audit trail, tied to the asset's DCIM record.
 - **Spares first, RMA second**: uses an on-site spare when there is one, otherwise opens an RMA.
-- **Vendor SLAs enforced in the workflow**: if the RMA part misses its SLA, the repair escalates automatically.
+- **An SLA for every waiting stage, set in the UI**: vendor part delivery, on-site replacement, and validation each have their own clock. When one runs out, the workflow escalates to the right owner (vendor account team or site lead) and keeps going, and the repair keeps a record of which SLAs it missed.
 - **Validation before closeout**: a failed validation loops back once, then escalates to vendor engineering.
 - **Metrics computed in code**: availability, MTTR, and SLA breaches are calculated from the records, never estimated by the LLM.
 
@@ -25,7 +25,7 @@ Production hardware availability depends on how fast a failed server goes from "
 | Requirement | Implementation |
 |---|---|
 | LLM | Workers AI, `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, in JSON mode to turn chat messages into structured intents (`src/llm.ts`). A second call answers status questions using only facts computed in code. |
-| Workflow / coordination | Cloudflare Workflows. One durable `RepairWorkflow` instance per repair: verify asset, spare or RMA, wait for the part within the vendor SLA (`step.waitForEvent` with a timeout), replace, validate, close (`src/workflow.ts`). |
+| Workflow / coordination | Cloudflare Workflows. One durable `RepairWorkflow` instance per repair: verify asset, spare or RMA, then wait for the part, the replacement, and the validation result, each within its own SLA (`step.waitForEvent` with a timeout that escalates on breach), then close (`src/workflow.ts`). |
 | User input via chat | A chat UI deployed to Cloudflare Pages (`pages/`). Messages and live updates travel over a WebSocket to the site's Durable Object (WebSocket Hibernation API), so every viewer sees changes in real time. |
 | Memory or state | One Durable Object per site with SQLite storage (`src/site.ts`): DCIM asset records, spares, repairs, the audit trail, and chat history used as conversation memory for the LLM. |
 
@@ -67,8 +67,10 @@ flowchart TD
 
 Two demo paths, both available as one-click prompts in the UI:
 
-1. **RMA path**: `sea04-r12-u18 won't POST, amber light on PSU2`. There are no PSU spares on site, so the workflow opens an RMA with a 5-minute demo SLA. Wait it out to see the automatic escalation, or click **RMA part arrived**, then **Part replaced**, then **Validation passed**.
+1. **RMA path**: `sea04-r12-u18 won't POST, amber light on PSU2`. There are no PSU spares on site, so the workflow opens an RMA with a 5-minute demo part-delivery SLA. Wait it out to see the automatic escalation, or click **RMA part arrived**, then **Part replaced**, then **Validation passed**.
 2. **Spare path**: `rack 11 U6 is throwing uncorrectable ECC errors on DIMM B2`. A DIMM spare is reserved right away and the spare count drops.
+
+Open **SLA settings** to change the target for each stage (for example 1 minute to see an escalation right away, or 240 minutes for a realistic 4-hour vendor SLA). New targets apply to stages that start after you save; a running stage keeps the target it started with, and the countdown on its card matches what the workflow enforces.
 
 You can type the updates instead of clicking ("the RMA part arrived", "swapped it", "burn-in passed"), report a failure without a part ("sea04-r10-u4 is acting weird") and answer the follow-up, or ask "What's our availability and which repairs are open?" Click any server in the rack view to start a message about it.
 
@@ -92,7 +94,7 @@ npm run deploy                     # Worker, Durable Object, Workflow, and Worke
 npm run deploy:pages               # chat UI on Cloudflare Pages
 ```
 
-The demo vendor SLA is set by `RMA_SLA_MINUTES` in `wrangler.jsonc` (default 5 minutes). Usage of Workers AI, Workflows, and Durable Objects counts against your Cloudflare plan's limits.
+SLA targets start at 5 minutes for part delivery and 10 minutes each for replacement and validation, short enough to see escalations in a demo. Change them in the UI under **SLA settings**; they are stored per site and survive demo resets. Usage of Workers AI, Workflows, and Durable Objects counts against your Cloudflare plan's limits.
 
 ## API
 
@@ -101,14 +103,15 @@ The demo vendor SLA is set by `RMA_SLA_MINUTES` in `wrangler.jsonc` (default 5 m
 | GET (WebSocket) | `/api/sites/:site/ws` | Real-time chat and state. Send `{"type":"chat","text":"..."}` or `{"type":"action","repairId":"R-0004","event":"part_replaced"}`. |
 | GET | `/api/sites/:site/state` | Current site state as JSON. |
 | POST | `/api/sites/:site/chat` | `{"text":"..."}`, returns the agent's reply. Handy for testing with curl. |
+| POST | `/api/sites/:site/sla` | `{"awaiting_part":240,"awaiting_replacement":120,"awaiting_validation":60}` in minutes (1 to 10080). Same as the SLA settings panel. |
 | POST | `/api/sites/:site/reset` | Restores the mock site and cancels open repair workflows. |
 
-Workflow events: `part_received`, `part_replaced`, `validation_result` (`{"passed": true|false}`).
+Workflow events: `part_received`, `part_replaced`, `validation_result` (`{"passed": true|false}`). WebSocket clients can also send `{"type":"set_sla","targets":{...}}`.
 
 ## Tests
 
 ```bash
-npm test          # Vitest: asset matching, part detection, fallback intents, availability, MTTR, SLA math
+npm test          # Vitest: asset matching, part detection, intent checks, availability, MTTR, per-stage SLA math, SLA input validation
 npm run typecheck
 ```
 
@@ -132,6 +135,7 @@ PROMPTS.md       AI-assisted development prompt history
 
 - No authentication. A production version would sit behind Cloudflare Access with per-site roles.
 - Vendor RMAs are simulated. Next step: open RMAs through vendor APIs and pull tracking for the part.
+- SLA targets are per site and per stage. Next step: per-vendor contract SLAs (for example 4-hour onsite versus next business day) and a vendor scorecard built from the missed-SLA records.
 - DCIM data is seeded. Next step: sync from a source of truth such as NetBox through its API, and write status changes back.
 - Voice input through Cloudflare Realtime for hands-busy work in the cage.
 - Decommission path: when a part is beyond economic repair, hand the asset to a decommission workflow with chain of custody and ITAD certificates.

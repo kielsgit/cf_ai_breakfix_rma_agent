@@ -40,10 +40,55 @@ export interface Repair {
   path: "spare" | "rma" | null;
   rma_number: string | null;
   rma_opened_at: number | null; // epoch ms
-  sla_breached: number; // 0 or 1
+  sla_breached: number; // 1 if any stage missed its SLA
+  breached_stages: string; // comma-separated SLA stages that were breached
+  stage_started_at: number | null; // epoch ms, when the current stage began
+  stage_sla_minutes: number | null; // SLA target captured when the current stage began
   attempts: number;
   opened_at: number; // epoch ms
   closed_at: number | null; // epoch ms
+}
+
+// ---------- SLA targets per waiting stage ----------
+
+export const SLA_STAGES = ["awaiting_part", "awaiting_replacement", "awaiting_validation"] as const;
+export type SlaStage = (typeof SLA_STAGES)[number];
+export type SlaTargets = Record<SlaStage, number>;
+
+export const SLA_LABELS: Record<SlaStage, string> = {
+  awaiting_part: "Vendor RMA part delivery",
+  awaiting_replacement: "On-site part replacement",
+  awaiting_validation: "Validation (burn-in and health checks)",
+};
+
+/** Short names used in countdowns and escalation messages. */
+export const SLA_SHORT: Record<SlaStage, string> = {
+  awaiting_part: "Part delivery",
+  awaiting_replacement: "Replacement",
+  awaiting_validation: "Validation",
+};
+
+export const SLA_MIN_MINUTES = 1;
+export const SLA_MAX_MINUTES = 10_080; // 7 days
+
+/** Demo defaults: short so a breach and its escalation show up during a demo. */
+export function defaultSlaTargets(partMinutes: number): SlaTargets {
+  return { awaiting_part: partMinutes, awaiting_replacement: 10, awaiting_validation: 10 };
+}
+
+export function isSlaStage(x: unknown): x is SlaStage {
+  return typeof x === "string" && (SLA_STAGES as readonly string[]).includes(x);
+}
+
+/** Accepts a whole number of minutes from 1 to 7 days. Returns null for anything else. */
+export function validSlaMinutes(x: unknown): number | null {
+  const n = typeof x === "string" && x.trim() !== "" ? Number(x) : x;
+  if (typeof n !== "number" || !Number.isInteger(n)) return null;
+  return n >= SLA_MIN_MINUTES && n <= SLA_MAX_MINUTES ? n : null;
+}
+
+export function breachedStages(repair: Pick<Repair, "breached_stages">): SlaStage[] {
+  return (repair.breached_stages ?? "").split(",").filter(isSlaStage);
 }
 
 // The workflow events an engineer can send, and the stage that waits for each one.
@@ -148,20 +193,23 @@ export function mttrMinutes(repairs: Repair[], now: number, windowDays = 30): nu
 }
 
 export interface SlaState {
+  stage: SlaStage;
+  minutes: number;
   deadline: number;
   remaining_ms: number;
   breached: boolean;
 }
 
-/** Vendor SLA for an RMA part, counted from when the RMA was opened. */
-export function rmaSla(repair: Repair, slaMinutes: number, now: number): SlaState | null {
-  if (repair.path !== "rma" || repair.rma_opened_at == null) return null;
-  const deadline = repair.rma_opened_at + slaMinutes * 60_000;
-  const done = repair.stage !== "awaiting_part";
+/** SLA for the stage the repair is waiting in, using the target captured when that stage began. */
+export function stageSla(repair: Repair, now: number): SlaState | null {
+  if (!isSlaStage(repair.stage) || repair.stage_started_at == null || repair.stage_sla_minutes == null) return null;
+  const deadline = repair.stage_started_at + repair.stage_sla_minutes * 60_000;
   return {
+    stage: repair.stage,
+    minutes: repair.stage_sla_minutes,
     deadline,
-    remaining_ms: done ? 0 : Math.max(0, deadline - now),
-    breached: repair.sla_breached === 1 || (!done && now > deadline),
+    remaining_ms: Math.max(0, deadline - now),
+    breached: now > deadline || breachedStages(repair).includes(repair.stage),
   };
 }
 

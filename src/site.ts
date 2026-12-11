@@ -7,18 +7,26 @@ import { SEED_HISTORY, SEED_SPARES, seedAssets } from "./data";
 import { answerFromFacts, extractIntent, type ChatTurn, type Intent } from "./llm";
 import {
   OPEN_STAGES,
+  SLA_SHORT,
+  SLA_STAGES,
   availabilityPct,
+  breachedStages,
+  defaultSlaTargets,
+  isSlaStage,
+  validSlaMinutes,
   findAsset,
   formatMinutes,
   guessPart,
   inWarranty,
   mttrMinutes,
   pickRepairForEvent,
-  rmaSla,
+  stageSla,
   type Asset,
   type PartType,
   type Repair,
   type RepairStage,
+  type SlaStage,
+  type SlaTargets,
   type StepEvent,
 } from "./logic";
 
@@ -67,11 +75,37 @@ export class SiteAgent extends DurableObject<Env> {
       `CREATE TABLE IF NOT EXISTS spares (part TEXT PRIMARY KEY, qty INTEGER)`,
       `CREATE TABLE IF NOT EXISTS repairs (id TEXT PRIMARY KEY, workflow_id TEXT, serial TEXT, hostname TEXT,
         symptom TEXT, part TEXT, stage TEXT, path TEXT, rma_number TEXT, rma_opened_at INTEGER,
-        sla_breached INTEGER DEFAULT 0, attempts INTEGER DEFAULT 1, opened_at INTEGER, closed_at INTEGER)`,
+        sla_breached INTEGER DEFAULT 0, attempts INTEGER DEFAULT 1, opened_at INTEGER, closed_at INTEGER,
+        breached_stages TEXT DEFAULT '', stage_started_at INTEGER, stage_sla_minutes INTEGER)`,
       `CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, repair_id TEXT, ts INTEGER, message TEXT)`,
       `CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, role TEXT, kind TEXT, content TEXT)`,
+      `CREATE TABLE IF NOT EXISTS sla (stage TEXT PRIMARY KEY, minutes INTEGER)`,
     ];
     for (const q of ddl) this.sql.exec(q);
+    // Columns added after the first release; ignore the error if a column already exists.
+    for (const col of [`breached_stages TEXT DEFAULT ''`, `stage_started_at INTEGER`, `stage_sla_minutes INTEGER`]) {
+      try {
+        this.sql.exec(`ALTER TABLE repairs ADD COLUMN ${col}`);
+      } catch {
+        /* column already exists */
+      }
+    }
+  }
+
+  /** Default SLA targets on first use. Kept across demo resets so your settings stick. */
+  private ensureSla() {
+    const n = this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM sla`).toArray()[0]?.n ?? 0;
+    if (n > 0) return;
+    const defaults = defaultSlaTargets(Number(this.env.RMA_SLA_MINUTES) || 5);
+    for (const stage of SLA_STAGES) this.sql.exec(`INSERT INTO sla (stage, minutes) VALUES (?, ?)`, stage, defaults[stage]);
+  }
+
+  private slaTargets(): SlaTargets {
+    const rows = this.sql.exec<{ stage: string; minutes: number }>(`SELECT stage, minutes FROM sla`).toArray();
+    const defaults = defaultSlaTargets(Number(this.env.RMA_SLA_MINUTES) || 5);
+    const out = { ...defaults };
+    for (const r of rows) if (isSlaStage(r.stage)) out[r.stage] = r.minutes;
+    return out;
   }
 
   private meta(key: string): string | null {
@@ -86,6 +120,7 @@ export class SiteAgent extends DurableObject<Env> {
 
   /** Seeds the mock site on first use. */
   private ensureSeeded(site: string) {
+    this.ensureSla();
     if (this.meta("site")) return;
     const now = Date.now();
     const assets = seedAssets(site);
@@ -104,7 +139,8 @@ export class SiteAgent extends DurableObject<Env> {
       const closed = opened + h.hours * 3_600_000;
       const rma = h.path === "rma" ? `${VENDOR_RMA_PREFIX[a.vendor] ?? "RMA"}-${40000 + n * 137}` : null;
       this.sql.exec(
-        `INSERT INTO repairs VALUES (?, ?, ?, ?, ?, ?, 'resolved', ?, ?, ?, 0, 1, ?, ?)`,
+        `INSERT INTO repairs (id, workflow_id, serial, hostname, symptom, part, stage, path, rma_number, rma_opened_at, sla_breached, attempts, opened_at, closed_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'resolved', ?, ?, ?, 0, 1, ?, ?)`,
         id, `seed-${id}`, a.serial, a.hostname, h.symptom, h.part, h.path, rma, h.path === "rma" ? opened : null, opened, closed,
       );
       this.logEvent(id, `Repair opened: ${h.symptom}`, opened);
@@ -141,16 +177,17 @@ export class SiteAgent extends DurableObject<Env> {
     this.sql.exec(`INSERT INTO events (repair_id, ts, message) VALUES (?, ?, ?)`, repairId, ts, message);
   }
 
+  /** Moves a repair to a stage and starts that stage's SLA clock with the current target. */
   private setStage(repairId: string, stage: RepairStage) {
-    this.sql.exec(`UPDATE repairs SET stage = ? WHERE id = ?`, stage, repairId);
+    const minutes = isSlaStage(stage) ? this.slaTargets()[stage] : null;
+    this.sql.exec(
+      `UPDATE repairs SET stage = ?, stage_started_at = ?, stage_sla_minutes = ? WHERE id = ?`,
+      stage, Date.now(), minutes, repairId,
+    );
   }
 
   private setAssetStatus(serial: string, status: Asset["status"]) {
     this.sql.exec(`UPDATE assets SET status = ? WHERE serial = ?`, status, serial);
-  }
-
-  private slaMinutes(): number {
-    return Number(this.env.RMA_SLA_MINUTES) || 5;
   }
 
   // ---------- State for the UI ----------
@@ -168,24 +205,24 @@ export class SiteAgent extends DurableObject<Env> {
           .exec(`SELECT repair_id, ts, message FROM events WHERE repair_id IN (${shown.map(() => "?").join(",")}) ORDER BY ts`, ...shown.map((r) => r.id))
           .toArray() as unknown as RepairEvent[])
       : [];
-    const sla = this.slaMinutes();
     return {
       site: this.meta("site"),
       now,
-      sla_minutes: sla,
+      sla_targets: this.slaTargets(),
       metrics: {
         availability_pct: availabilityPct(assets),
         assets_total: assets.length,
         assets_out: assets.filter((a) => a.status === "in_repair" || a.status === "down").length,
         open_repairs: open.length,
         mttr_30d: formatMinutes(mttrMinutes(repairs, now)),
-        sla_breaches_open: open.filter((r) => rmaSla(r, sla, now)?.breached).length,
+        sla_breaches_open: open.filter((r) => stageSla(r, now)?.breached || breachedStages(r).length > 0).length,
       },
       spares: this.spares(),
       assets,
       repairs: shown.map((r) => ({
         ...r,
-        sla: rmaSla(r, sla, now),
+        sla: stageSla(r, now),
+        breached: breachedStages(r),
         events: events.filter((e) => e.repair_id === r.id).map(({ ts, message }) => ({ ts, message })),
       })),
       messages: (this.sql.exec(`SELECT * FROM messages ORDER BY id DESC LIMIT 40`).toArray() as unknown as ChatMessage[]).reverse(),
@@ -197,11 +234,16 @@ export class SiteAgent extends DurableObject<Env> {
     const s = this.getState(site);
     const lines = [
       `Site ${s.site}: availability ${s.metrics.availability_pct}% (${s.metrics.assets_out} of ${s.metrics.assets_total} servers out of service).`,
-      `Open repairs: ${s.metrics.open_repairs}. Open vendor SLA breaches: ${s.metrics.sla_breaches_open}. MTTR over 30 days: ${s.metrics.mttr_30d}.`,
+      `Open repairs: ${s.metrics.open_repairs}. Open repairs with an SLA breach: ${s.metrics.sla_breaches_open}. MTTR over 30 days: ${s.metrics.mttr_30d}.`,
       `Spares on site: ${Object.entries(s.spares).map(([p, q]) => `${p} ${q}`).join(", ")}.`,
+      `SLA targets: ${SLA_STAGES.map((st) => `${SLA_SHORT[st].toLowerCase()} ${formatMinutes(s.sla_targets[st])}`).join(", ")}.`,
     ];
     for (const r of s.repairs.filter((x) => OPEN_STAGES.includes(x.stage))) {
-      const sla = r.sla ? (r.sla.breached ? ", vendor SLA BREACHED" : `, ${Math.ceil(r.sla.remaining_ms / 60000)} min left on vendor SLA`) : "";
+      const sla = r.sla
+        ? r.sla.breached
+          ? `, ${SLA_SHORT[r.sla.stage].toLowerCase()} SLA BREACHED`
+          : `, ${Math.ceil(r.sla.remaining_ms / 60000)} min left on ${SLA_SHORT[r.sla.stage].toLowerCase()} SLA`
+        : "";
       lines.push(`${r.id}: ${r.hostname}, ${r.part}, stage ${r.stage}${r.rma_number ? `, RMA ${r.rma_number}` : ""}${sla}.`);
     }
     return lines.join("\n");
@@ -223,13 +265,17 @@ export class SiteAgent extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
     const { site } = ws.deserializeAttachment() as { site: string };
-    let msg: { type?: string; text?: string; repairId?: string; event?: StepEvent };
+    let msg: { type?: string; text?: string; repairId?: string; event?: StepEvent; targets?: Record<string, unknown> };
     try {
       msg = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data));
     } catch {
       return;
     }
     if (msg.type === "chat" && msg.text?.trim()) await this.chat(site, msg.text.trim().slice(0, 1000));
+    if (msg.type === "set_sla" && msg.targets) {
+      const result = this.setSlaTargets(site, msg.targets);
+      if (!result.ok) ws.send(JSON.stringify({ type: "error", error: result.error }));
+    }
     if (msg.type === "action" && msg.repairId && msg.event) {
       const reply = await this.sendStepEvent(site, msg.event, msg.repairId);
       this.say(reply, "step");
@@ -271,6 +317,25 @@ export class SiteAgent extends DurableObject<Env> {
       .exec(`SELECT role, content FROM messages WHERE kind = 'chat' ORDER BY id DESC LIMIT 6`)
       .toArray() as unknown as ChatTurn[];
     return rows.reverse();
+  }
+
+  // ---------- SLA settings ----------
+
+  /** Updates SLA targets. New targets apply to stages that start after the change. */
+  setSlaTargets(site: string, targets: Record<string, unknown>): { ok: true; sla_targets: SlaTargets } | { ok: false; error: string } {
+    this.ensureSeeded(site);
+    const current = this.slaTargets();
+    const changes: string[] = [];
+    for (const [stage, value] of Object.entries(targets)) {
+      if (!isSlaStage(stage)) return { ok: false, error: `Unknown SLA stage: ${stage}` };
+      const minutes = validSlaMinutes(value);
+      if (minutes == null) return { ok: false, error: `${SLA_SHORT[stage]} SLA must be a whole number of minutes from 1 to 10080 (7 days).` };
+      if (minutes !== current[stage]) changes.push(`${SLA_SHORT[stage]} ${formatMinutes(current[stage])} to ${formatMinutes(minutes)}`);
+      this.sql.exec(`INSERT INTO sla (stage, minutes) VALUES (?, ?) ON CONFLICT(stage) DO UPDATE SET minutes = excluded.minutes`, stage, minutes);
+    }
+    if (changes.length) this.say(`SLA targets updated: ${changes.join("; ")}. New targets apply to stages that start from now on.`, "step");
+    this.broadcastState(site);
+    return { ok: true, sla_targets: this.slaTargets() };
   }
 
   // ---------- The agent ----------
@@ -411,17 +476,43 @@ export class SiteAgent extends DurableObject<Env> {
     const now = Date.now();
     this.sql.exec(`UPDATE repairs SET path = 'rma', rma_number = ?, rma_opened_at = ? WHERE id = ?`, rma, now, repairId);
     this.setStage(repairId, "awaiting_part");
-    this.logEvent(repairId, `Opened vendor RMA ${rma} with ${asset?.vendor ?? "vendor"}. Vendor SLA: ${this.slaMinutes()} min.`);
-    this.say(`${repairId}: no ${r.part.toUpperCase()} spare on site, so I opened RMA ${rma} with ${asset?.vendor ?? "the vendor"}. Vendor SLA for the part is ${this.slaMinutes()} min. Tell me when it arrives.`, "step");
+    const sla = formatMinutes(this.slaTargets().awaiting_part);
+    this.logEvent(repairId, `Opened vendor RMA ${rma} with ${asset?.vendor ?? "vendor"}. Part delivery SLA: ${sla}.`);
+    this.say(`${repairId}: no ${r.part.toUpperCase()} spare on site, so I opened RMA ${rma} with ${asset?.vendor ?? "the vendor"}. Part delivery SLA is ${sla}. Tell me when it arrives.`, "step");
     this.broadcastState(site);
     return rma;
   }
 
-  async wfSlaBreach(site: string, repairId: string) {
+  /** The SLA target the workflow should wait with: the one captured when the current stage began. */
+  async wfSlaMinutes(site: string, repairId: string): Promise<number> {
+    this.ensureSeeded(site);
     const r = this.repair(repairId);
-    this.sql.exec(`UPDATE repairs SET sla_breached = 1 WHERE id = ?`, repairId);
-    this.logEvent(repairId, `Vendor SLA breached on RMA ${r.rma_number}. Escalated to vendor account team.`);
-    this.say(`${repairId}: vendor SLA breached on RMA ${r.rma_number}. I escalated it to the vendor account team and flagged it for the weekly vendor review.`, "step");
+    if (r.stage_sla_minutes != null) return r.stage_sla_minutes;
+    return isSlaStage(r.stage) ? this.slaTargets()[r.stage] : 60;
+  }
+
+  async wfSlaBreach(site: string, repairId: string, stage: SlaStage) {
+    const r = this.repair(repairId);
+    const stages = new Set(breachedStages(r));
+    stages.add(stage);
+    this.sql.exec(`UPDATE repairs SET sla_breached = 1, breached_stages = ? WHERE id = ?`, [...stages].join(","), repairId);
+    const target = formatMinutes(r.stage_sla_minutes);
+    const escalation: Record<SlaStage, [string, string]> = {
+      awaiting_part: [
+        `Part delivery SLA (${target}) breached on RMA ${r.rma_number}. Escalated to vendor account team.`,
+        `${repairId}: the vendor missed the ${target} part delivery SLA on RMA ${r.rma_number}. I escalated it to the vendor account team and flagged it for the weekly vendor review.`,
+      ],
+      awaiting_replacement: [
+        `Replacement SLA (${target}) breached. Escalated to the site lead to assign an engineer.`,
+        `${repairId}: the part has been on site longer than the ${target} replacement SLA. I escalated to the site lead to get an engineer on it.`,
+      ],
+      awaiting_validation: [
+        `Validation SLA (${target}) breached. Escalated to the site lead to finish burn-in and checks.`,
+        `${repairId}: validation is past its ${target} SLA. I escalated to the site lead to finish burn-in and health checks.`,
+      ],
+    };
+    this.logEvent(repairId, escalation[stage][0]);
+    this.say(escalation[stage][1], "step");
     this.broadcastState(site);
   }
 
@@ -475,6 +566,7 @@ export class SiteAgent extends DurableObject<Env> {
         /* already finished */
       }
     }
+    // SLA targets are kept, so a reset doesn't undo your settings.
     for (const t of ["meta", "assets", "spares", "repairs", "events", "messages"]) this.sql.exec(`DROP TABLE IF EXISTS ${t}`);
     this.migrate();
     this.ensureSeeded(site);

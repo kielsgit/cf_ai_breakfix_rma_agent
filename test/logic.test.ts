@@ -8,7 +8,8 @@ import {
   mttrMinutes,
   parseAssetRef,
   pickRepairForEvent,
-  rmaSla,
+  stageSla,
+  validSlaMinutes,
   type Repair,
 } from "../src/logic";
 
@@ -18,8 +19,8 @@ const NOW = Date.parse("2026-12-10T12:00:00Z");
 function repair(over: Partial<Repair>): Repair {
   return {
     id: "R-0001", workflow_id: "wf", serial: "SN-X", hostname: "sea04-r12-u18", symptom: "", part: "psu",
-    stage: "awaiting_part", path: null, rma_number: null, rma_opened_at: null, sla_breached: 0, attempts: 1,
-    opened_at: NOW - 3_600_000, closed_at: null, ...over,
+    stage: "awaiting_part", path: null, rma_number: null, rma_opened_at: null, sla_breached: 0, breached_stages: "",
+    stage_started_at: null, stage_sla_minutes: null, attempts: 1, opened_at: NOW - 3_600_000, closed_at: null, ...over,
   };
 }
 
@@ -93,18 +94,30 @@ describe("metrics", () => {
   });
 });
 
-describe("rmaSla", () => {
-  it("is null for spare-path repairs", () => {
-    expect(rmaSla(repair({ path: "spare" }), 5, NOW)).toBeNull();
+describe("stageSla", () => {
+  it("is null when the repair isn't in a waiting stage", () => {
+    expect(stageSla(repair({ stage: "verifying", stage_started_at: NOW, stage_sla_minutes: 5 }), NOW)).toBeNull();
+    expect(stageSla(repair({ stage: "resolved", stage_started_at: NOW, stage_sla_minutes: 5 }), NOW)).toBeNull();
   });
-  it("counts down while waiting on the part and flags a breach after the deadline", () => {
-    const r = repair({ path: "rma", rma_opened_at: NOW - 2 * 60_000 });
-    expect(rmaSla(r, 5, NOW)).toMatchObject({ remaining_ms: 3 * 60_000, breached: false });
-    expect(rmaSla(r, 5, NOW + 4 * 60_000)?.breached).toBe(true);
+  it("counts down from when the current stage started, using the target captured then", () => {
+    const r = repair({ stage: "awaiting_replacement", stage_started_at: NOW - 2 * 60_000, stage_sla_minutes: 5 });
+    expect(stageSla(r, NOW)).toMatchObject({ stage: "awaiting_replacement", minutes: 5, remaining_ms: 3 * 60_000, breached: false });
+    expect(stageSla(r, NOW + 4 * 60_000)?.breached).toBe(true);
   });
-  it("keeps a recorded breach after the part arrives", () => {
-    const r = repair({ path: "rma", rma_opened_at: NOW - 10 * 60_000, stage: "awaiting_replacement", sla_breached: 1 });
-    expect(rmaSla(r, 5, NOW)?.breached).toBe(true);
+  it("keeps a recorded breach for the current stage", () => {
+    const r = repair({ stage: "awaiting_part", stage_started_at: NOW, stage_sla_minutes: 60, breached_stages: "awaiting_part" });
+    expect(stageSla(r, NOW)?.breached).toBe(true);
+  });
+});
+
+describe("validSlaMinutes", () => {
+  it("accepts whole minutes from 1 to 7 days, from numbers or form strings", () => {
+    expect(validSlaMinutes(5)).toBe(5);
+    expect(validSlaMinutes("240")).toBe(240);
+    expect(validSlaMinutes(10_080)).toBe(10_080);
+  });
+  it("rejects zero, negatives, fractions, over 7 days, and junk", () => {
+    for (const bad of [0, -5, 2.5, 10_081, "", "abc", null, undefined]) expect(validSlaMinutes(bad)).toBeNull();
   });
 });
 

@@ -1,7 +1,9 @@
 // RepairWorkflow: one durable Workflow instance per repair.
 // Each step is checkpointed, so a repair that waits days for a vendor part survives restarts and
-// deploys. The engineer's chat updates arrive as Workflow events (waitForEvent).
+// deploys. The engineer's chat updates arrive as Workflow events (waitForEvent), and every waiting
+// stage is held to its own SLA target: when the target passes, the workflow escalates and keeps waiting.
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
+import type { SlaStage } from "./logic";
 import type { RepairParams, SiteAgent } from "./site";
 
 const MAX_ATTEMPTS = 2;
@@ -10,6 +12,20 @@ export class RepairWorkflow extends WorkflowEntrypoint<Env, RepairParams> {
   async run(event: Readonly<WorkflowEvent<RepairParams>>, step: WorkflowStep) {
     const { site, repairId } = event.payload;
     const siteAgent = () => this.env.SITE.get(this.env.SITE.idFromName(site)) as unknown as DurableObjectStub<SiteAgent>;
+
+    /**
+     * Waits for an engineer's event within the SLA set for this stage (captured when the stage began).
+     * On timeout, records the breach and escalates, then keeps waiting.
+     */
+    const waitWithinSla = async <T extends Rpc.Serializable<T>>(stage: SlaStage, type: string, label: string) => {
+      const minutes = await step.do(`read SLA: ${label}`, async () => siteAgent().wfSlaMinutes(site, repairId));
+      try {
+        return await step.waitForEvent<T>(`wait within SLA: ${label}`, { type, timeout: `${minutes} minutes` });
+      } catch {
+        await step.do(`SLA breach: ${label}`, async () => siteAgent().wfSlaBreach(site, repairId, stage));
+        return await step.waitForEvent<T>(`wait after escalation: ${label}`, { type, timeout: "7 days" });
+      }
+    };
 
     // 1. Verify the asset against the DCIM record and mark it in repair.
     const asset = await step.do("verify asset in DCIM", async () => siteAgent().wfVerify(site, repairId));
@@ -22,25 +38,15 @@ export class RepairWorkflow extends WorkflowEntrypoint<Env, RepairParams> {
     const usedSpare = await step.do("check and reserve on-site spare", async () => siteAgent().wfUseSpare(site, repairId));
     if (!usedSpare) {
       await step.do("open vendor RMA", async () => siteAgent().wfOpenRma(site, repairId));
-      const slaMinutes = Number(this.env.RMA_SLA_MINUTES) || 5;
-      try {
-        await step.waitForEvent("wait for RMA part within vendor SLA", { type: "part_received", timeout: `${slaMinutes} minutes` });
-      } catch {
-        // The vendor missed its SLA: escalate, then keep waiting for the part.
-        await step.do("escalate vendor SLA breach", async () => siteAgent().wfSlaBreach(site, repairId));
-        await step.waitForEvent("wait for RMA part after escalation", { type: "part_received", timeout: "7 days" });
-      }
+      await waitWithinSla("awaiting_part", "part_received", "RMA part delivery");
       await step.do("RMA part received", async () => siteAgent().wfPartReceived(site, repairId));
     }
 
-    // 3. Replace and validate. One retry, then escalate to vendor engineering.
+    // 3. Replace and validate, each within its SLA. One retry, then escalate to vendor engineering.
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      await step.waitForEvent(`wait for part replacement (attempt ${attempt})`, { type: "part_replaced", timeout: "7 days" });
+      await waitWithinSla("awaiting_replacement", "part_replaced", `part replacement (attempt ${attempt})`);
       await step.do(`part replaced (attempt ${attempt})`, async () => siteAgent().wfReplaced(site, repairId));
-      const result = await step.waitForEvent<{ passed: boolean }>(`wait for validation (attempt ${attempt})`, {
-        type: "validation_result",
-        timeout: "7 days",
-      });
+      const result = await waitWithinSla<{ passed: boolean }>("awaiting_validation", "validation_result", `validation (attempt ${attempt})`);
       if (result.payload?.passed) {
         await step.do("close repair: resolved", async () => siteAgent().wfClose(site, repairId, "resolved"));
         return { repairId, outcome: "resolved", attempts: attempt };

@@ -18,8 +18,8 @@ export default {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
 
-    // /api/sites/:site/(ws|state|chat|reset)
-    const m = url.pathname.match(/^\/api\/sites\/([A-Za-z]{3}\d{2})\/(ws|state|chat|reset)$/);
+    // /api/sites/:site/(ws|state|chat|sla|reset)
+    const m = url.pathname.match(/^\/api\/sites\/([A-Za-z]{3}\d{2})\/(ws|state|chat|sla|reset)$/);
     if (!m) {
       if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
       return env.ASSETS.fetch(request); // the Pages UI, for local dev on one origin
@@ -42,6 +42,12 @@ export default {
         if (!body.text?.trim()) return json({ error: "text is required" }, 400);
         const reply = await stub.chat(site, body.text.trim().slice(0, 1000));
         return json({ reply });
+      }
+      case "sla": {
+        if (request.method !== "POST") return json({ error: "POST required" }, 405);
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const result = await stub.setSlaTargets(site, body);
+        return json(result, result.ok ? 200 : 400);
       }
       case "reset":
         if (request.method !== "POST") return json({ error: "POST required" }, 405);

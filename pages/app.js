@@ -10,6 +10,13 @@ let state = null;
 let clockOffset = 0; // server time minus browser time, for SLA countdowns
 let retry = 0;
 
+const SLA_STAGES = [
+  ["awaiting_part", "Vendor RMA part delivery", "Part delivery", "From RMA opened to part on site. Breach escalates to the vendor account team."],
+  ["awaiting_replacement", "On-site part replacement", "Replacement", "From spare reserved or part arrived to part swapped. Breach escalates to the site lead."],
+  ["awaiting_validation", "Validation (burn-in and health checks)", "Validation", "From part swapped to validation result. Breach escalates to the site lead."],
+];
+const SLA_SHORT = Object.fromEntries(SLA_STAGES.map(([k, , short]) => [k, short]));
+
 const STEP_ACTIONS = {
   awaiting_part: [["part_received", "RMA part arrived"]],
   awaiting_replacement: [["part_replaced", "Part replaced"]],
@@ -39,6 +46,8 @@ function connect() {
       state = msg.state;
       clockOffset = state.now - Date.now();
       renderAll();
+    } else if (msg.type === "error") {
+      setSlaStatus(msg.error, true);
     } else if (msg.type === "message") {
       removeThinking();
       appendMessage(msg.message);
@@ -98,21 +107,27 @@ function renderMetrics() {
     ["Availability", `${m.availability_pct}%`, `${m.assets_out} of ${m.assets_total} servers out`, m.assets_out > 0],
     ["Open repairs", m.open_repairs, "in the workflow", false],
     ["MTTR (30 days)", m.mttr_30d, "resolved repairs", false],
-    ["Vendor SLA breaches", m.sla_breaches_open, "on open RMAs", m.sla_breaches_open > 0],
+    ["SLA breaches", m.sla_breaches_open, "on open repairs", m.sla_breaches_open > 0],
   ];
   $("metrics").innerHTML = tiles
     .map(([label, value, note, bad]) => `<div class="metric ${bad ? "bad" : ""}"><div class="label">${label}</div><div class="value">${esc(value)}</div><div class="note">${note}</div></div>`)
     .join("");
 }
 
+function countdown(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = String(total % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
+
 function slaText(r) {
   if (!r.sla) return "";
-  if (r.sla.breached) return `<span class="sla bad">Vendor SLA breached</span>`;
-  if (r.stage !== "awaiting_part") return `<span class="sla ok">Part arrived within SLA</span>`;
-  const left = Math.max(0, r.sla.deadline - (Date.now() + clockOffset));
-  const mm = Math.floor(left / 60000);
-  const ss = String(Math.floor((left % 60000) / 1000)).padStart(2, "0");
-  return `<span class="sla ok" data-deadline="${r.sla.deadline}">Vendor SLA: ${mm}:${ss} left</span>`;
+  const name = SLA_SHORT[r.sla.stage] || "Stage";
+  if (r.sla.breached) return `<span class="sla bad">${name} SLA breached</span>`;
+  const left = r.sla.deadline - (Date.now() + clockOffset);
+  return `<span class="sla ok" data-deadline="${r.sla.deadline}" data-name="${name}">${name} SLA: ${countdown(left)} left</span>`;
 }
 
 function renderRepairs() {
@@ -124,12 +139,13 @@ function renderRepairs() {
             .map(([ev, label]) => `<button class="small ${ev === "validation_failed" ? "secondary" : ""}" data-repair="${r.id}" data-event="${ev}">${label}</button>`)
             .join("");
           const timeline = r.events.map((e) => `<li><span>${time(e.ts)}</span>${esc(e.message)}</li>`).join("");
-          return `<div class="repair ${r.sla && r.sla.breached ? "breached" : ""}">
+          return `<div class="repair ${(r.sla && r.sla.breached) || (r.breached || []).length ? "breached" : ""}">
             <div class="repair-head">
               <div><b>${r.id}</b> ${esc(r.hostname)}
                 <span class="tag">${r.part.toUpperCase()}</span>
                 <span class="tag stage">${pretty(r.stage)}</span>
                 ${r.path ? `<span class="tag ${r.path}">${r.path === "rma" ? `RMA ${esc(r.rma_number)}` : "on-site spare"}</span>` : ""}
+                ${(r.breached || []).filter((st) => !(r.sla && r.sla.stage === st)).map((st) => `<span class="tag missed">${SLA_SHORT[st]} SLA missed</span>`).join("")}
               </div>
               ${slaText(r)}
             </div>
@@ -164,6 +180,63 @@ function renderSpares() {
     .map(([part, qty]) => `<tr class="${qty === 0 ? "zero" : ""}"><td>${part.toUpperCase()}</td><td>${qty}</td></tr>`)
     .join("");
 }
+
+// ---------- SLA settings ----------
+
+function fmtMinutes(min) {
+  if (!Number.isInteger(min) || min < 1) return "";
+  if (min < 60) return `${min} min`;
+  const d = Math.floor(min / 1440);
+  const h = Math.floor((min % 1440) / 60);
+  const m = min % 60;
+  return [d && `${d} d`, h && `${h} h`, m && `${m} min`].filter(Boolean).join(" ");
+}
+
+function renderSlaFields() {
+  const t = state.sla_targets || {};
+  $("sla-fields").innerHTML = SLA_STAGES.map(
+    ([key, label, , what]) => `<div class="sla-field">
+      <label for="sla-${key}">${label}</label>
+      <div class="row">
+        <input id="sla-${key}" name="${key}" type="number" min="1" max="10080" step="1" required value="${t[key] ?? ""}" />
+        <span>min</span><span class="equiv" id="eq-${key}">${t[key] >= 60 ? "= " + fmtMinutes(t[key]) : ""}</span>
+      </div>
+      <div class="what">${what}</div>
+    </div>`,
+  ).join("");
+}
+
+function setSlaStatus(text, isError = false) {
+  const el = $("sla-status");
+  el.textContent = text;
+  el.className = `sla-status ${isError ? "err" : ""}`;
+}
+
+function openSlaPanel(open) {
+  $("sla-panel").hidden = !open;
+  $("sla-toggle").setAttribute("aria-expanded", String(open));
+  setSlaStatus("");
+  if (open && state) renderSlaFields();
+}
+
+$("sla-toggle").addEventListener("click", () => openSlaPanel($("sla-panel").hidden));
+$("sla-cancel").addEventListener("click", () => openSlaPanel(false));
+
+$("sla-panel").addEventListener("input", (e) => {
+  const input = e.target.closest("input");
+  if (!input) return;
+  const v = Number(input.value);
+  $(`eq-${input.name}`).textContent = Number.isInteger(v) && v >= 60 && v <= 10080 ? "= " + fmtMinutes(v) : "";
+});
+
+$("sla-panel").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!$("sla-panel").reportValidity()) return;
+  const targets = {};
+  for (const [key] of SLA_STAGES) targets[key] = Number($(`sla-${key}`).value);
+  send({ type: "set_sla", targets });
+  setSlaStatus("Saved. Applies to stages that start from now on.");
+});
 
 function renderAll() {
   $("site-name").textContent = state.site;
@@ -203,7 +276,7 @@ document.body.addEventListener("click", (e) => {
 });
 
 $("reset").addEventListener("click", async () => {
-  if (!confirm("Reset the demo site? Open repairs and chat history will be cleared.")) return;
+  if (!confirm("Reset the demo site? Open repairs and chat history will be cleared. Your SLA settings are kept.")) return;
   await fetch(`${API}/api/sites/${SITE}/reset`, { method: "POST" });
 });
 
@@ -211,10 +284,8 @@ $("reset").addEventListener("click", async () => {
 setInterval(() => {
   if (!state) return;
   document.querySelectorAll(".sla[data-deadline]").forEach((el) => {
-    const left = Math.max(0, Number(el.dataset.deadline) - (Date.now() + clockOffset));
-    const mm = Math.floor(left / 60000);
-    const ss = String(Math.floor((left % 60000) / 1000)).padStart(2, "0");
-    el.textContent = left > 0 ? `Vendor SLA: ${mm}:${ss} left` : "Vendor SLA: due now";
+    const left = Number(el.dataset.deadline) - (Date.now() + clockOffset);
+    el.textContent = left > 0 ? `${el.dataset.name} SLA: ${countdown(left)} left` : `${el.dataset.name} SLA: due now`;
   });
 }, 1000);
 

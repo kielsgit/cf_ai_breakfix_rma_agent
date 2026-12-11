@@ -51,8 +51,8 @@ main { display: grid; grid-template-columns: minmax(320px, 2fr) 3fr; gap: 16px; 
 .msg.thinking { color: var(--muted); font-style: italic; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 10px; }
 .chips button { background: #fff; color: var(--ink); border: 1px solid var(--line); font-weight: 500; font-size: 12px; padding: 5px 9px; }
-form { display: flex; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); }
-form input { flex: 1; font: inherit; padding: 9px 11px; border: 1px solid var(--line); border-radius: 6px; }
+#chat-form { display: flex; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); }
+#chat-form input { flex: 1; font: inherit; padding: 9px 11px; border: 1px solid var(--line); border-radius: 6px; }
 
 .board { overflow-y: auto; min-height: 0; padding-right: 4px; }
 .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
@@ -104,3 +104,23 @@ form input { flex: 1; font: inherit; padding: 9px 11px; border: 1px solid var(--
 .closed div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 12px; }
 .closed .outcome { float: right; color: #027a48; font-weight: 600; }
 .closed .outcome.escalated, .closed .outcome.cancelled { color: var(--bad); }
+
+.sla-panel { display: block; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+.sla-panel[hidden] { display: none; }
+.sla-head { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.sla-head h2 { margin: 0; }
+.hint { color: var(--muted); font-size: 12px; }
+.sla-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 10px 0; }
+@media (max-width: 1100px) { .sla-fields { grid-template-columns: 1fr; } }
+.sla-field { border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; }
+.sla-field label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+.sla-field .row { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.sla-field input { width: 100px; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.sla-field input:invalid { border-color: var(--bad); }
+.sla-field .equiv { color: var(--muted); font-size: 12px; }
+.sla-field .what { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.sla-foot { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.sla-foot .hint { margin-right: auto; }
+.sla-status { font-size: 12px; color: #027a48; }
+.sla-status.err { color: var(--bad); }
+.tag.missed { background: #fef3f2; color: #b42318; }

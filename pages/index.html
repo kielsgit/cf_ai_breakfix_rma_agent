@@ -18,6 +18,7 @@
     </div>
     <div class="header-right">
       <span id="conn" class="conn off">connecting</span>
+      <button id="sla-toggle" class="ghost" aria-expanded="false" aria-controls="sla-panel">SLA settings</button>
       <button id="reset" class="ghost" title="Restore the mock site to its starting state">Reset demo</button>
     </div>
   </header>
@@ -37,6 +38,19 @@
     </section>
 
     <section class="board">
+      <form id="sla-panel" class="sla-panel" hidden>
+        <div class="sla-head">
+          <h2>SLA targets</h2>
+          <span class="hint">Each repair stage gets its own clock. When it runs out, the workflow escalates and keeps going.</span>
+        </div>
+        <div id="sla-fields" class="sla-fields"></div>
+        <div class="sla-foot">
+          <span class="hint">Whole minutes, 1 to 10080 (7 days). New targets apply to stages that start after you save.</span>
+          <span id="sla-status" class="sla-status" role="status"></span>
+          <button type="button" id="sla-cancel" class="secondary">Cancel</button>
+          <button type="submit">Save SLAs</button>
+        </div>
+      </form>
       <div class="metrics" id="metrics"></div>
       <h2>Open repairs</h2>
       <div id="open-repairs" class="repairs"></div>

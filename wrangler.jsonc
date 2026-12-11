@@ -24,7 +24,8 @@
   "assets": { "directory": "./pages", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
 
   "vars": {
-    // Vendor SLA for an RMA part to arrive. Minutes, kept short so the escalation shows in a demo.
+    // Starting part-delivery SLA in minutes, used once when a site is first created.
+    // After that, every stage's SLA is set in the UI (SLA settings) and stored in the site's Durable Object.
     "RMA_SLA_MINUTES": "5"
   }
 }

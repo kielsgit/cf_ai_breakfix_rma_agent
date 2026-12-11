@@ -95,3 +95,24 @@ After deploying to Cloudflare, I tested the live app and pasted the chat transcr
 2. **A deterministic check on the model's output** (`reconcileIntent`): if the message names a server, has no repair-step words, and isn't phrased as a question, the agent treats it as a failure report whatever the model returned, and fills any fields the model missed from the rule-based parser. This follows the project's principle that code validates the model before the agent acts.
 
 It added four unit tests, including the exact message from the live transcript (22 tests passing).
+
+## Deploying to Cloudflare (summary)
+
+Between the build and the next change, I asked the AI for help deploying, in a series of short prompts: whether the project counted as "built on Cloudflare" before it was deployed, how to unzip it and push it to GitHub on my Mac, how to authenticate the push, how to set my Git identity and remove a committed `.DS_Store` file, and which Pages URL to use. These prompts produced instructions, not code. I deployed with `npm run deploy` (Worker, Durable Object, Workflow, Workers AI) and `npm run deploy:pages` (chat UI), then pushed to GitHub.
+
+## 6. Understanding the SLA setting
+
+> Where are SLAs updated?
+
+**Result:** The AI explained that the only SLA was a single variable (`RMA_SLA_MINUTES` in `wrangler.jsonc`) for vendor part delivery, enforced by the Workflow's `waitForEvent` timeout and displayed by the Durable Object. It pointed out two limits: a change only affected new RMAs, and one SLA covered every vendor and part.
+
+## 7. SLAs for every stage, set in the interface
+
+> Can you add the option in the interface to set the SLAs for all states/
+
+**Result:** The AI added an SLA target for each stage where a repair waits on people:
+
+1. **Storage** (`src/site.ts`): a per-site `sla` table in the Durable Object, seeded with defaults and kept across demo resets. Each repair now records when its current stage started and the SLA target captured at that moment, plus which stages it breached. A migration adds the new columns to sites that already exist.
+2. **Enforcement** (`src/workflow.ts`): one helper, `waitWithinSla`, waits for the engineer's event using the target captured when the stage began. On timeout it records the breach, escalates to the right owner (vendor account team for part delivery, site lead for replacement and validation), and keeps waiting.
+3. **Interface** (`pages/`): an **SLA settings** panel with minutes for each stage (and the hours equivalent), validation from 1 minute to 7 days, a countdown on each repair card for its current stage, and a "SLA missed" tag for earlier stages. The same settings are available at `POST /api/sites/:site/sla`.
+4. **Checks**: new unit tests for the per-stage SLA math and input validation (24 passing); an upgrade test from the deployed schema to the new one; and an end-to-end run with 1-minute targets that showed the part delivery and replacement escalations firing in turn, a 3-minute validation clock, and the repair closing with both missed SLAs on record. A screenshot check caught a layout bug (a chat form style that also applied to the settings panel), which was fixed.
