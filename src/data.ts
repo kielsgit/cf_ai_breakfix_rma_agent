@@ -4,7 +4,7 @@ import { importDcim, type DcimItem } from "./dcim";
 import type { Asset, PartType } from "./logic";
 
 /** Bump when the demo layout changes, so existing demo sites are re-seeded with it. */
-export const DEMO_LAYOUT_VERSION = "hybrid-v2";
+export const DEMO_LAYOUT_VERSION = "hybrid-v3"; // v3: repair history matches the hybrid pod
 
 type Dev = { cls: string; make: string; model: string; ru: number; role: string };
 
@@ -95,9 +95,25 @@ export const SEED_SPARES: Record<PartType, number> = {
   motherboard: 0,
 };
 
-/** Closed repairs from the last few weeks so MTTR has history on first load (hostnames are for site SEA04's layout). */
-export const SEED_HISTORY: { host: (s: string) => string; part: PartType; symptom: string; daysAgo: number; hours: number; path: "spare" | "rma" }[] = [
-  { host: (s) => `${s}-r12-u8`, part: "dimm", symptom: "Correctable ECC errors above threshold on DIMM A4", daysAgo: 21, hours: 3, path: "spare" },
-  { host: (s) => `${s}-r13-u32`, part: "nvme", symptom: "NVMe drive 2 reporting media errors", daysAgo: 12, hours: 5, path: "spare" },
-  { host: (s) => `${s}-r11-u18`, part: "gpu", symptom: "GPU 5 Xid 79, fell off the bus", daysAgo: 6, hours: 52, path: "rma" },
+/**
+ * Closed repairs from the last few weeks, one per device class in the hybrid pod, so the "Recently
+ * closed" list and MTTR make sense on first load. Hostnames follow site SEA04's layout above.
+ */
+export interface SeedRepair {
+  host: (s: string) => string;
+  part: PartType;
+  symptom: string;
+  daysAgo: number;
+  hours: number; // open to resolved
+  path: "spare" | "rma";
+  missedPartSla?: boolean; // the vendor missed its part delivery SLA
+}
+
+export const SEED_HISTORY: SeedRepair[] = [
+  { host: (s) => `${s}-r10-u26`, part: "gpu", symptom: "GPU 4 Xid 79, fell off the bus", daysAgo: 4, hours: 52, path: "rma", missedPartSla: true },
+  { host: (s) => `${s}-r10-ibleaf01`, part: "optic", symptom: "Port 7 transceiver low RX power, link flapping", daysAgo: 8, hours: 1.5, path: "spare" },
+  { host: (s) => `${s}-r13-u32`, part: "nvme", symptom: "NVMe drive 14 reporting media errors", daysAgo: 11, hours: 3, path: "spare" },
+  { host: (s) => `${s}-r12-u8`, part: "dimm", symptom: "Correctable ECC errors above threshold on DIMM A4", daysAgo: 15, hours: 2, path: "spare" },
+  { host: (s) => `${s}-r11-u18`, part: "fan", symptom: "Fan 3 failed, GPU 6 thermal throttling", daysAgo: 19, hours: 2.5, path: "spare" },
+  { host: (s) => `${s}-r13-u22`, part: "psu", symptom: "Head node PSU 2 failed, running on a single feed", daysAgo: 24, hours: 26, path: "rma" },
 ];

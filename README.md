@@ -79,6 +79,8 @@ The asset records, and the rack elevations drawn from them, come from a dcTrack-
 | SEA04-R12 | CPU compute | 14x Dell PowerEdge R760 (2U); ToR, management switch, patch panel |
 | SEA04-R13 | Storage and management | 2x QM9700 InfiniBand spines, 2x Arista Ethernet spines, management switch, Raritan KVM, console server, 4x Dell R7625 NVMe storage servers, 2x Dell R760 head nodes, 2 patch panels |
 
+The site also starts with six closed repairs from the last month, one on each kind of device in the pod (a DGX GPU RMA where the vendor missed its delivery SLA, an InfiniBand leaf optic, an NVMe drive in a storage server, a DIMM in a CPU server, a fan in a Supermicro GPU server, and a head node power supply RMA), so **Recently closed** and MTTR are meaningful on first load. Each closed repair shows the device's DCIM Name and class, the symptom, make and model, spare or RMA number, time to repair, and any SLA it missed.
+
 Device classes (DCIM **Class**): GPU Server, Server, Storage, Network, Management, and Passive. Passive items such as patch panels have no hostname or IP, can't be opened as repairs, and don't count toward availability. Makes and models are real products used to make the layout realistic; serials, names, and IPs are fictional.
 
 - **48 RU cabinets**, with RU numbers up the left side (1 at the bottom). Each device sits at its U Position and spans its RU Height; empty RUs show as open slots. Each cabinet is labeled with its role (GPU compute, CPU compute, storage and management).

@@ -158,8 +158,21 @@ function renderRepairs() {
     : `<div class="empty">No open repairs. Report a failure in the chat to start one.</div>`;
 
   const closed = state.repairs.filter((r) => !STEP_ACTIONS[r.stage] && r.stage !== "verifying");
+  const bySerial = Object.fromEntries(state.assets.map((a) => [a.serial, a]));
   $("closed-repairs").innerHTML = closed
-    .map((r) => `<div><span class="outcome ${r.stage}">${pretty(r.stage)}</span><b>${r.id}</b> ${esc(r.hostname)} · ${r.part.toUpperCase()} · ${dateTime(r.closed_at)}</div>`)
+    .map((r) => {
+      const a = bySerial[r.serial];
+      const ttr = r.closed_at ? fmtMinutes(Math.max(1, Math.round((r.closed_at - r.opened_at) / 60000))) : "";
+      const how = r.path === "rma" ? `RMA ${esc(r.rma_number)}` : r.path === "spare" ? "on-site spare" : "";
+      const missed = (r.breached || []).map((st) => `<span class="tag missed">${SLA_SHORT[st]} SLA missed</span>`).join("");
+      return `<div class="closed-item">
+        <div class="closed-top"><span class="outcome ${r.stage}">${pretty(r.stage)}</span>
+          ${a ? `<i class="k ${a.kind}" title="${esc(KIND_LABELS[a.kind])}"></i>` : ""}<b>${r.id}</b> ${esc(a ? a.name : r.hostname)}
+          <span class="tag">${r.part.toUpperCase()}</span></div>
+        <div class="closed-sym">${esc(r.symptom)}</div>
+        <div class="closed-meta">${[a && `${esc(a.vendor)} ${esc(a.model)}`, how, ttr && `repaired in ${ttr}`, dateTime(r.closed_at)].filter(Boolean).join(" · ")} ${missed}</div>
+      </div>`;
+    })
     .join("");
 }
 

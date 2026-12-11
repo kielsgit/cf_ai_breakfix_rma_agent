@@ -138,7 +138,7 @@ main { display: grid; grid-template-columns: minmax(320px, 2fr) 3fr; gap: 16px; 
 .spares td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
 .spares tr.zero td:last-child { color: var(--bad); }
 .closed { display: grid; gap: 6px; }
-.closed div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 12px; }
+.closed > div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 12px; }
 .closed .outcome { float: right; color: #027a48; font-weight: 600; }
 .closed .outcome.escalated, .closed .outcome.cancelled { color: var(--bad); }
 
@@ -203,3 +203,10 @@ main { display: grid; grid-template-columns: minmax(320px, 2fr) 3fr; gap: 16px; 
 .dev.hl { box-shadow: 0 0 0 2px var(--accent); z-index: 2; }
 .dev.hl.st-in_repair { box-shadow: 0 0 0 2px var(--accent), inset 0 0 0 1px var(--warn); }
 .dev.hl.st-down { box-shadow: 0 0 0 2px var(--accent), inset 0 0 0 1px var(--bad); }
+
+.closed .closed-item { display: grid; gap: 2px; }
+.closed-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.closed-top i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; border: 1px solid; box-sizing: border-box; }
+.closed-top .outcome { order: 9; margin-left: auto; float: none; }
+.closed-sym { color: var(--ink); }
+.closed-meta { color: var(--muted); font-size: 11px; }

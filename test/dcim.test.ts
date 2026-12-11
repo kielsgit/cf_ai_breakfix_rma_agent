@@ -82,3 +82,13 @@ describe("finding a device by its DCIM Name or IP", () => {
     expect(findAsset(assets, parseAssetRef("sea04-r10-ibleaf01 is flapping"))?.name).toBe("SEA04-R10-IBLEAF01");
   });
 });
+
+describe("seed repair history", () => {
+  it("points every closed repair at a real device in the current layout, across device classes", async () => {
+    const { SEED_HISTORY } = await import("../src/data");
+    const { assets } = importDcim(mockDcimExport("SEA04"), "SEA04");
+    const devices = SEED_HISTORY.map((h) => assets.find((a) => a.hostname === h.host("sea04")));
+    expect(devices.every(Boolean)).toBe(true);
+    expect(new Set(devices.map((d) => d!.kind))).toEqual(new Set(["gpu", "network", "storage", "compute", "management"]));
+  });
+});

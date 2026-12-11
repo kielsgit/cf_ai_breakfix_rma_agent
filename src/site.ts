@@ -163,22 +163,7 @@ export class SiteAgent extends DurableObject<Env> {
     const assets = seedAssets(site);
     for (const a of assets) this.insertAsset(a);
     for (const [part, qty] of Object.entries(SEED_SPARES)) this.sql.exec(`INSERT INTO spares VALUES (?, ?)`, part, qty);
-    let n = 0;
-    for (const h of SEED_HISTORY) {
-      const a = assets.find((x) => x.hostname === h.host(site.toLowerCase()));
-      if (!a) continue;
-      const id = `R-${String(++n).padStart(4, "0")}`;
-      const opened = now - h.daysAgo * 86_400_000;
-      const closed = opened + h.hours * 3_600_000;
-      const rma = h.path === "rma" ? `${VENDOR_RMA_PREFIX[a.vendor] ?? "RMA"}-${40000 + n * 137}` : null;
-      this.sql.exec(
-        `INSERT INTO repairs (id, workflow_id, serial, hostname, symptom, part, stage, path, rma_number, rma_opened_at, sla_breached, attempts, opened_at, closed_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'resolved', ?, ?, ?, 0, 1, ?, ?)`,
-        id, `seed-${id}`, a.serial, a.hostname, h.symptom, h.part, h.path, rma, h.path === "rma" ? opened : null, opened, closed,
-      );
-      this.logEvent(id, `Repair opened: ${h.symptom}`, opened);
-      this.logEvent(id, `Resolved; ${a.hostname} back in service`, closed);
-    }
+    const n = this.seedHistory(site, assets, now);
     this.setMeta("site", site.toUpperCase());
     this.setMeta("repair_seq", String(n));
     this.setMeta("dcim_source", "Mock dcTrack export");
@@ -186,16 +171,45 @@ export class SiteAgent extends DurableObject<Env> {
     this.setMeta("dcim_layout", DEMO_LAYOUT_VERSION);
   }
 
+  /** Writes the demo repair history for the current layout. Returns how many repairs it wrote. */
+  private seedHistory(site: string, assets: Asset[], now: number): number {
+    let n = 0;
+    for (const h of SEED_HISTORY) {
+      const a = assets.find((x) => x.hostname === h.host(site.toLowerCase()));
+      if (!a) continue;
+      const id = `R-${String(++n).padStart(4, "0")}`;
+      const opened = now - h.daysAgo * 86_400_000;
+      const closed = opened + Math.round(h.hours * 3_600_000);
+      const rma = h.path === "rma" ? `${VENDOR_RMA_PREFIX[a.vendor] ?? "RMA"}-${40000 + n * 1373}` : null;
+      this.sql.exec(
+        `INSERT INTO repairs (id, workflow_id, serial, hostname, symptom, part, stage, path, rma_number, rma_opened_at, sla_breached, breached_stages, attempts, opened_at, closed_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'resolved', ?, ?, ?, ?, ?, 1, ?, ?)`,
+        id, `seed-${id}`, a.serial, a.hostname, h.symptom, h.part, h.path, rma, rma ? opened : null,
+        h.missedPartSla ? 1 : 0, h.missedPartSla ? "awaiting_part" : "", opened, closed,
+      );
+      this.logEvent(id, `Repair opened: ${h.symptom}`, opened);
+      if (rma) this.logEvent(id, `Opened vendor RMA ${rma} with ${a.vendor}`, opened + 600_000);
+      if (h.missedPartSla) this.logEvent(id, `Part delivery SLA breached on RMA ${rma}. Escalated to vendor account team.`, opened + 4 * 3_600_000);
+      this.logEvent(id, `Resolved; ${a.hostname} back in service`, closed);
+    }
+    return n;
+  }
+
   /**
    * Demo sites created with an older mock layout get the current one, as long as their records still
-   * come from the mock export (never overwrite an import) and no repair is open. Repair history stays.
+   * come from the mock export (never overwrite an import) and no repair is open. Repair history,
+   * events, and notifications are replaced with history that matches the new layout; SLA settings,
+   * spares, and chat stay.
    */
   private upgradeDemoLayout(site: string) {
     if (this.meta("dcim_layout") === DEMO_LAYOUT_VERSION) return;
     if ((this.meta("dcim_source") ?? "Mock dcTrack export") !== "Mock dcTrack export") return;
     if (this.openRepairs().length) return; // Reset demo (or closing the repairs) picks it up later
     this.sql.exec(`DELETE FROM assets`);
-    for (const a of seedAssets(site)) this.insertAsset(a);
+    const assets = seedAssets(site);
+    for (const a of assets) this.insertAsset(a);
+    for (const t of ["repairs", "events", "notifications"]) this.sql.exec(`DELETE FROM ${t}`);
+    this.setMeta("repair_seq", String(this.seedHistory(site, assets, Date.now())));
     this.setMeta("dcim_source", "Mock dcTrack export");
     this.setMeta("dcim_synced_at", String(Date.now()));
     this.setMeta("dcim_layout", DEMO_LAYOUT_VERSION);
@@ -264,7 +278,7 @@ export class SiteAgent extends DurableObject<Env> {
     const assets = this.assets();
     const repairs = this.repairs();
     const open = repairs.filter((r) => OPEN_STAGES.includes(r.stage));
-    const recent = repairs.filter((r) => !OPEN_STAGES.includes(r.stage)).slice(0, 5);
+    const recent = repairs.filter((r) => !OPEN_STAGES.includes(r.stage)).slice(0, 6);
     const shown = [...open, ...recent];
     const events = shown.length
       ? (this.sql
