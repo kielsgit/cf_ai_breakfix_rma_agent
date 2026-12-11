@@ -70,7 +70,7 @@ Two demo paths, both available as one-click prompts in the UI:
 1. **RMA path**: `sea04-r12-u18 won't POST, amber light on PSU2`. There are no PSU spares on site, so the workflow opens an RMA with a 5-minute demo part-delivery SLA. Wait it out to see the automatic escalation, or click **RMA part arrived**, then **Part replaced**, then **Validation passed**.
 2. **Spare path**: `rack 11 U6 is throwing uncorrectable ECC errors on DIMM B2`. A DIMM spare is reserved right away and the spare count drops.
 
-Open **SLA settings** to change the target for each stage (for example 1 minute to see an escalation right away, or 240 minutes for a realistic 4-hour vendor SLA). New targets apply to stages that start after you save; a running stage keeps the target it started with, and the countdown on its card matches what the workflow enforces.
+Open **SLA settings** to change the target for each stage in minutes, hours, or days (for example 1 minute to see an escalation right away, or 4 hours for a realistic vendor SLA), up to 7 days. New targets apply to stages that start after you save; a running stage keeps the target it started with, and the countdown on its card matches what the workflow enforces.
 
 You can type the updates instead of clicking ("the RMA part arrived", "swapped it", "burn-in passed"), report a failure without a part ("sea04-r10-u4 is acting weird") and answer the follow-up, or ask "What's our availability and which repairs are open?" Click any server in the rack view to start a message about it.
 

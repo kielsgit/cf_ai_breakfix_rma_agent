@@ -217,10 +217,12 @@ export function inWarranty(asset: Asset, now: number): boolean {
   return Date.parse(asset.warranty_end + "T23:59:59Z") >= now;
 }
 
+/** 45 -> "45 min", 240 -> "4 h", 1530 -> "1 d 1 h 30 min". */
 export function formatMinutes(min: number | null): string {
   if (min == null) return "n/a";
   if (min < 60) return `${min} min`;
-  const h = Math.floor(min / 60);
+  const d = Math.floor(min / 1440);
+  const h = Math.floor((min % 1440) / 60);
   const m = min % 60;
-  return m ? `${h} h ${m} min` : `${h} h`;
+  return [d && `${d} d`, h && `${h} h`, m && `${m} min`].filter(Boolean).join(" ");
 }

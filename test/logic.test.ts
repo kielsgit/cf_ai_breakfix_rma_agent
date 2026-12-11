@@ -4,6 +4,7 @@ import { fallbackIntent, reconcileIntent, type Intent } from "../src/llm";
 import {
   availabilityPct,
   findAsset,
+  formatMinutes,
   guessPart,
   mttrMinutes,
   parseAssetRef,
@@ -169,5 +170,17 @@ describe("reconcileIntent (checks the model's answer before acting)", () => {
     expect(reconcileIntent(llm({ intent: "step_update" }), fallbackIntent(text), text)).toMatchObject({
       intent: "step_update", step_event: "part_replaced", repair_id: "R-0004",
     });
+  });
+});
+
+describe("formatMinutes", () => {
+  it("formats minutes, hours, and days", () => {
+    expect(formatMinutes(45)).toBe("45 min");
+    expect(formatMinutes(240)).toBe("4 h");
+    expect(formatMinutes(90)).toBe("1 h 30 min");
+    expect(formatMinutes(1440)).toBe("1 d");
+    expect(formatMinutes(10_080)).toBe("7 d");
+    expect(formatMinutes(1530)).toBe("1 d 1 h 30 min");
+    expect(formatMinutes(null)).toBe("n/a");
   });
 });

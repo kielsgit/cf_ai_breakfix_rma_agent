@@ -192,18 +192,57 @@ function fmtMinutes(min) {
   return [d && `${d} d`, h && `${h} h`, m && `${m} min`].filter(Boolean).join(" ");
 }
 
+const UNITS = [
+  ["m", "minutes", 1],
+  ["h", "hours", 60],
+  ["d", "days", 1440],
+];
+const UNIT_FACTOR = Object.fromEntries(UNITS.map(([u, , f]) => [u, f]));
+const SLA_MIN = 1;
+const SLA_MAX = 10080; // 7 days, the longest a Workflow step waits before escalating
+
+/** Shows a stored target in the largest unit that fits exactly: 1440 -> 1 day, 240 -> 4 hours, 90 -> 90 minutes. */
+function bestUnit(min) {
+  if (min % 1440 === 0) return ["d", min / 1440];
+  if (min % 60 === 0) return ["h", min / 60];
+  return ["m", min];
+}
+
+/** Converts what's typed to whole minutes, or null if it's out of range. 1.5 hours -> 90. */
+function fieldMinutes(key) {
+  const value = Number($(`sla-${key}`).value);
+  const factor = UNIT_FACTOR[$(`unit-${key}`).value];
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const minutes = Math.round(value * factor);
+  return minutes >= SLA_MIN && minutes <= SLA_MAX ? minutes : null;
+}
+
+function updateField(key) {
+  const minutes = fieldMinutes(key);
+  const input = $(`sla-${key}`);
+  input.setCustomValidity(minutes == null ? "Enter a time from 1 minute to 7 days." : "");
+  const u = $(`unit-${key}`).value;
+  $(`eq-${key}`).textContent =
+    minutes == null ? "1 minute to 7 days" : u === "m" && minutes < 60 ? "" : "= " + fmtMinutes(minutes);
+  $(`eq-${key}`).classList.toggle("bad", minutes == null);
+}
+
 function renderSlaFields() {
   const t = state.sla_targets || {};
-  $("sla-fields").innerHTML = SLA_STAGES.map(
-    ([key, label, , what]) => `<div class="sla-field">
+  $("sla-fields").innerHTML = SLA_STAGES.map(([key, label, , what]) => {
+    const [unit, value] = bestUnit(t[key] ?? 60);
+    const options = UNITS.map(([u, name]) => `<option value="${u}" ${u === unit ? "selected" : ""}>${name}</option>`).join("");
+    return `<div class="sla-field">
       <label for="sla-${key}">${label}</label>
       <div class="row">
-        <input id="sla-${key}" name="${key}" type="number" min="1" max="10080" step="1" required value="${t[key] ?? ""}" />
-        <span>min</span><span class="equiv" id="eq-${key}">${t[key] >= 60 ? "= " + fmtMinutes(t[key]) : ""}</span>
+        <input id="sla-${key}" name="${key}" type="number" min="0" step="any" required value="${value}" />
+        <select id="unit-${key}" name="unit-${key}" aria-label="${label} unit">${options}</select>
+        <span class="equiv" id="eq-${key}"></span>
       </div>
       <div class="what">${what}</div>
-    </div>`,
-  ).join("");
+    </div>`;
+  }).join("");
+  for (const [key] of SLA_STAGES) updateField(key);
 }
 
 function setSlaStatus(text, isError = false) {
@@ -222,18 +261,24 @@ function openSlaPanel(open) {
 $("sla-toggle").addEventListener("click", () => openSlaPanel($("sla-panel").hidden));
 $("sla-cancel").addEventListener("click", () => openSlaPanel(false));
 
-$("sla-panel").addEventListener("input", (e) => {
-  const input = e.target.closest("input");
-  if (!input) return;
-  const v = Number(input.value);
-  $(`eq-${input.name}`).textContent = Number.isInteger(v) && v >= 60 && v <= 10080 ? "= " + fmtMinutes(v) : "";
-});
+// Recalculate the equivalent when a number or a unit changes.
+for (const evt of ["input", "change"]) {
+  $("sla-panel").addEventListener(evt, (e) => {
+    const el = e.target.closest("input, select");
+    if (!el) return;
+    setSlaStatus(""); // a stale "Saved" shouldn't sit next to unsaved edits
+    updateField(el.id.replace(/^(sla|unit)-/, ""));
+  });
+}
 
 $("sla-panel").addEventListener("submit", (e) => {
   e.preventDefault();
-  if (!$("sla-panel").reportValidity()) return;
   const targets = {};
-  for (const [key] of SLA_STAGES) targets[key] = Number($(`sla-${key}`).value);
+  for (const [key, label] of SLA_STAGES) {
+    const minutes = fieldMinutes(key);
+    if (minutes == null) return setSlaStatus(`${label}: enter a time from 1 minute to 7 days.`, true);
+    targets[key] = minutes;
+  }
   send({ type: "set_sla", targets });
   setSlaStatus("Saved. Applies to stages that start from now on.");
 });
