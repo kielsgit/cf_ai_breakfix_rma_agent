@@ -279,3 +279,9 @@ Between the build and the next change, I asked the AI for help deploying, in a s
 4. **Checks**: 12 new unit tests (cabinet counts, 42 RU limits, unique names, serials, and IPs across sites, every history entry points at a real device, the rack elevation example, six GPU cabinets), which caught one history entry aimed at U20, the open airflow gap. Then `wrangler dev`: both new sites' state, a GPU failure chat on SFO02, a weekly report on SJC01, and a headless browser run of the Site menu, cabinet counts, prompts, report, Admin page, and phone width, with no console errors.
 
 **Assumptions to confirm:** the 6 GPU cabinets are counted inside SFO02's 16 (not on top of them); the Gen 12 configuration and the chassis vendor are not in the posts, so they are placeholders.
+
+## 24. Updated demo GIF
+
+> Update the GIF on the Readme doc to include the additional features that have been built since the current GIF was created.
+
+**Result:** The AI re-scripted the walkthrough in a headless browser against a fresh local build and recorded it: the original PSU failure through RMA, Locate in rack, and validation, then the new features: the site menu switching to SFO02 and its 42 RU cabinets (GPU cluster and compute), a GPU failure opening an NVIDIA RMA and paging on-call, the weekly business review with vendor scorecard and export, emailing the report on a weekly schedule, and the Admin page changing and listing it. Numbered captions sit in their own bar above the page, so they cannot cover a control. The video was converted with ffmpeg (palette GIF, 720 pixels wide, 6 frames a second, 1.3 times speed) to a 42-second, 6 MB file, and the README text and alt text were updated. Frames from the video and from the finished GIF were checked for overlap, wrong captions, and stale state.

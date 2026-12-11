@@ -2,9 +2,9 @@
 
 An AI-powered break-fix and RMA agent for data center operations, built on Cloudflare.
 
-![Demo: an engineer reports a PSU failure in chat; the agent opens a Dell RMA with an SLA clock, locates the server in a 20-cabinet DCIM view, and walks the repair to validated; then highlights network devices across the site and relabels devices by DCIM field](docs/demo.gif)
+![Demo: an engineer reports a PSU failure in chat; the agent opens a Dell RMA with an SLA clock, locates the server among 20 cabinets, and walks the repair to validated; the site menu switches to SFO02 with its 42 RU cabinets and six GPU cluster cabinets; a GPU failure opens an NVIDIA RMA and pages on-call; one button produces the weekly business review and vendor scorecard with CSV and Google Sheets export; the report is emailed and scheduled weekly; and the Admin page lists, edits, and removes the emailed reports](docs/demo.gif)
 
-*25-second walkthrough, recorded on a local build with the mock site. Try it live at the link below.*
+*42-second walkthrough, recorded on a local build with the mock sites (email delivery is simulated there). Try it live at the link below.*
 
 On-site engineers report hardware failures in plain language ("sea04-r12-u18 won't POST, amber light on PSU2"). The agent finds the server in the DCIM record, checks on-site spares, opens a vendor RMA when there is no spare, holds the vendor to its SLA, and walks the repair through replacement and validation until the server is back in service. Everyone watching the site sees availability, open repairs, SLA timers, and spares update in real time. One click produces a weekly business review with a vendor scorecard, and an ad-hoc report covers any date range.
 
