@@ -283,11 +283,45 @@ $("sla-panel").addEventListener("submit", (e) => {
   setSlaStatus("Saved. Applies to stages that start from now on.");
 });
 
+// ---------- Notifications ----------
+
+const URGENCY_LABEL = { info: "Info", act_soon: "Act soon", escalation: "Escalation", urgent: "Urgent" };
+const CHANNEL_LABEL = { chat: "Chat", email: "Email", page: "Page" };
+const STATUS_LABEL = { simulated: "simulated", pending: "sending", sent: "sent to Slack", retrying: "retrying", failed: "failed" };
+
+function renderNotifications() {
+  $("delivery-mode").textContent =
+    state.delivery === "slack"
+      ? "Chat and pages post to Slack; email is simulated."
+      : "Simulated: each message is routed and logged here. Add a Slack webhook to send chat and pages for real.";
+  $("routing-rules").innerHTML =
+    "<tr><th>When</th><th>Who</th><th>Channel</th><th>Urgency</th></tr>" +
+    state.routing_rules
+      .map((r) => `<tr><td>${esc(r.event)}</td><td>${esc(r.audience)}</td><td>${esc(r.channel)}</td><td><span class="urg ${r.urgency}">${URGENCY_LABEL[r.urgency]}</span></td></tr>`)
+      .join("");
+  const list = state.notifications || [];
+  $("notifications").innerHTML = list.length
+    ? list
+        .map((n) => {
+          const chan = n.channel === "page" && n.action === "resolve" ? "Page ✓" : CHANNEL_LABEL[n.channel];
+          return `<div class="notif ${n.channel}" title="${esc(n.detail || "")}">
+            <span class="when">${time(n.ts)}</span>
+            <span class="urg ${n.urgency}">${URGENCY_LABEL[n.urgency]}</span>
+            <span class="chan">${chan}</span>
+            <span class="msg"><b>${esc(n.audience)}:</b> ${esc(n.message)}</span>
+            <span class="status ${n.status}">${STATUS_LABEL[n.status] || n.status}</span>
+          </div>`;
+        })
+        .join("")
+    : `<div class="empty">No notifications yet. They appear here as repairs move through the workflow.</div>`;
+}
+
 function renderAll() {
   $("site-name").textContent = state.site;
   renderMessages();
   renderMetrics();
   renderRepairs();
+  renderNotifications();
   renderRacks();
   renderSpares();
 }

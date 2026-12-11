@@ -122,3 +122,22 @@ Between the build and the next change, I asked the AI for help deploying, in a s
 > Update the SLA setting optiosn to include minutes, hours and days
 
 **Result:** The AI kept SLA storage and the API in minutes and changed only the interface and the messages. Each stage now has a number and a unit picker (minutes, hours, days); decimals work (1.5 hours is saved as 90 minutes), and a saved target reopens in the largest unit that fits exactly (240 minutes shows as 4 hours). Values outside 1 minute to 7 days are blocked with a message next to the field. Durations in the agent's messages, status answers, and MTTR now include days ("1 d 1 h 30 min"). A browser test entered 4 hours, 1 day, and 1.5 hours, confirmed 240, 1440, and 90 minutes were stored, and confirmed 8 days was refused; it also caught a stale "Saved" status next to unsaved edits, which was fixed.
+
+## 9. Notification strategy
+
+> What would be the best type of notification strategies for this tool?
+
+**Result:** The AI recommended notifying owners about decisions rather than events: warn at 75% of each SLA so breaches become rare, route each event to the one owner who can act on a channel that matches its urgency (chat for information, email for vendors, pages only for urgent events), keep one thread per repair, auto-resolve pages when the repair closes, and route after-hours alerts by site time zone. It laid this out as a routing table and suggested Cloudflare Queues, Durable Object alarms, Email Workers, and Worker secrets for the build.
+
+## 10. Building the warnings and the notification panel
+
+> Build both
+
+**Result:** The AI built:
+
+1. **Routing** (`src/notify.ts`): the routing table as pure, unit-tested logic: event, audience, channel, urgency, and message. GPU nodes are treated as critical assets, so their outages page on-call.
+2. **75% pre-breach warnings** (`src/site.ts`): a Durable Object alarm, one per site, set to the next warning due. Each stage is warned once, and not at all once it has breached. A migration adds the tracking column to existing sites.
+3. **Outbox delivery**: every notification is written to a SQLite outbox and then delivered. Simulated by default; with a `SLACK_WEBHOOK_URL` Worker secret, chat messages and pages post to Slack, and failed sends retry from the alarm (up to 3 attempts). The AI chose the outbox and alarm over Cloudflare Queues for this version so the demo needs no extra account resources, and listed Queues as the production next step.
+4. **Pages that close themselves**: resolving a repair that paged on-call sends a resolve to the same target.
+5. **Notifications panel** (`pages/`): each message with time, urgency, channel, audience, and delivery status, plus the routing rules.
+6. **Checks**: 9 new routing tests (34 passing); an end-to-end run against a mock Slack server that failed the first message on purpose, showing the GPU page, both 75% warnings, the vendor escalation, the retry succeeding, no breach when the replacement finished in time, and the page auto-resolving; an upgrade test from the deployed schema; and a screenshot check, which led to one layout fix.

@@ -44,6 +44,7 @@ export interface Repair {
   breached_stages: string; // comma-separated SLA stages that were breached
   stage_started_at: number | null; // epoch ms, when the current stage began
   stage_sla_minutes: number | null; // SLA target captured when the current stage began
+  warned_stage_at: number | null; // stage_started_at of the stage that already got its 75% warning
   attempts: number;
   opened_at: number; // epoch ms
   closed_at: number | null; // epoch ms

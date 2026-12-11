@@ -126,3 +126,24 @@ main { display: grid; grid-template-columns: minmax(320px, 2fr) 3fr; gap: 16px; 
 .tag.missed { background: #fef3f2; color: #b42318; }
 .sla-field select { font: inherit; padding: 6px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 .sla-field .equiv.bad { color: var(--bad); }
+
+.notif-head { display: flex; gap: 10px; align-items: baseline; }
+.rules { margin: 0 0 8px; font-size: 12px; }
+.rules summary { cursor: pointer; color: var(--muted); }
+.rules-table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; }
+.rules-table th, .rules-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.rules-table th { color: var(--muted); font-weight: 600; }
+.notifications { display: grid; gap: 6px; max-height: 300px; overflow-y: auto; }
+.notif { display: grid; grid-template-columns: 64px 84px 58px 1fr auto; gap: 8px; align-items: baseline;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 12px; }
+.notif .when { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.notif .msg b { font-weight: 600; }
+.notif .status { color: var(--muted); white-space: nowrap; }
+.notif .status.sent { color: #027a48; } .notif .status.failed { color: var(--bad); } .notif .status.retrying { color: #b54708; }
+.urg { font-size: 11px; padding: 2px 7px; border-radius: 999px; text-align: center; font-weight: 600; }
+.urg.info { background: #f2f4f7; color: #344054; }
+.urg.act_soon { background: #fffaeb; color: #b54708; }
+.urg.escalation { background: #fff4eb; color: #c4320a; }
+.urg.urgent { background: #fef3f2; color: #b42318; }
+.chan { font-size: 11px; font-weight: 600; color: #175cd3; }
+.notif.page { border-left: 3px solid var(--bad); }

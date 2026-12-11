@@ -17,6 +17,7 @@ Production hardware availability depends on how fast a failed server goes from "
 - **One record per repair** with a timestamped audit trail, tied to the asset's DCIM record.
 - **Spares first, RMA second**: uses an on-site spare when there is one, otherwise opens an RMA.
 - **An SLA for every waiting stage, set in the UI**: vendor part delivery, on-site replacement, and validation each have their own clock. When one runs out, the workflow escalates to the right owner (vendor account team or site lead) and keeps going, and the repair keeps a record of which SLAs it missed.
+- **Notifications that reach the owner who can act**: a warning at 75% of each stage's SLA so most breaches never happen, escalations routed to the vendor or site lead, pages only for urgent events (a GPU node down), and pages that close themselves when the repair is fixed.
 - **Validation before closeout**: a failed validation loops back once, then escalates to vendor engineering.
 - **Metrics computed in code**: availability, MTTR, and SLA breaches are calculated from the records, never estimated by the LLM.
 
@@ -27,7 +28,7 @@ Production hardware availability depends on how fast a failed server goes from "
 | LLM | Workers AI, `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, in JSON mode to turn chat messages into structured intents (`src/llm.ts`). A second call answers status questions using only facts computed in code. |
 | Workflow / coordination | Cloudflare Workflows. One durable `RepairWorkflow` instance per repair: verify asset, spare or RMA, then wait for the part, the replacement, and the validation result, each within its own SLA (`step.waitForEvent` with a timeout that escalates on breach), then close (`src/workflow.ts`). |
 | User input via chat | A chat UI deployed to Cloudflare Pages (`pages/`). Messages and live updates travel over a WebSocket to the site's Durable Object (WebSocket Hibernation API), so every viewer sees changes in real time. |
-| Memory or state | One Durable Object per site with SQLite storage (`src/site.ts`): DCIM asset records, spares, repairs, the audit trail, and chat history used as conversation memory for the LLM. |
+| Memory or state | One Durable Object per site with SQLite storage (`src/site.ts`): DCIM asset records, spares, repairs, the audit trail, SLA targets, the notification outbox, and chat history used as conversation memory for the LLM. Its alarm schedules SLA warnings and delivery retries. |
 
 ## Architecture
 
@@ -63,12 +64,39 @@ flowchart TD
   K -- "no (second time)" --> M[Escalate to vendor engineering, asset stays down]
 ```
 
+## Notifications
+
+Every event is routed by a small, unit-tested rule set (`src/notify.ts`): notify the one owner who can act, on a channel that matches the urgency, and page only when it's urgent.
+
+| When | Who | Channel | Urgency |
+|---|---|---|---|
+| Repair opened, part received, validated | Site team | Chat | Info |
+| 75% of a stage's SLA used | Stage owner (engineer, or vendor for parts) | Chat; email to vendor | Act soon |
+| Part delivery SLA missed | Vendor account team | Email + chat | Escalation |
+| Replacement or validation SLA missed | Site lead | Chat mention | Escalation |
+| GPU node down, GPU SLA missed, second validation failure | On-call manager | Page (auto-resolves when fixed) | Urgent |
+
+**How it works:**
+- **75% warnings** are scheduled with a Durable Object alarm, one per site, set to the next warning that's due. A stage gets one warning; a stage that has already breached gets none.
+- **Outbox delivery**: each notification is written to the site's SQLite outbox first, then sent. A failed send retries up to 3 times from the same alarm (30 s, then 60 s), so a chat outage never holds up a repair.
+- **Pages close themselves**: when a repair that paged on-call is resolved, a resolve notification goes to the same on-call target.
+- **Simulated by default**: every message is routed and logged in the Notifications panel, so the demo needs no accounts. To post chat messages and pages to Slack for real, add an incoming webhook as a Worker secret (never in code):
+
+  ```bash
+  npx wrangler secret put SLACK_WEBHOOK_URL
+  ```
+
+  Email stays simulated in this demo.
+
+**Production next steps:** PagerDuty Events API v2 for pages (the repair ID as the dedup key, so trigger and resolve match), a Slack bot token to keep one thread per repair, Email Workers for vendor escalations, and Cloudflare Queues for fan-out at higher volume.
+
 ## Try it
 
 Two demo paths, both available as one-click prompts in the UI:
 
 1. **RMA path**: `sea04-r12-u18 won't POST, amber light on PSU2`. There are no PSU spares on site, so the workflow opens an RMA with a 5-minute demo part-delivery SLA. Wait it out to see the automatic escalation, or click **RMA part arrived**, then **Part replaced**, then **Validation passed**.
 2. **Spare path**: `rack 11 U6 is throwing uncorrectable ECC errors on DIMM B2`. A DIMM spare is reserved right away and the spare count drops.
+3. **Page path**: `sea04-r13-u6 GPU 3 fell off the bus, Xid 79`. A GPU node is critical, so on-call is paged (see the Notifications panel); the page closes itself when the repair is validated.
 
 Open **SLA settings** to change the target for each stage in minutes, hours, or days (for example 1 minute to see an escalation right away, or 4 hours for a realistic vendor SLA), up to 7 days. New targets apply to stages that start after you save; a running stage keeps the target it started with, and the countdown on its card matches what the workflow enforces.
 
@@ -111,7 +139,7 @@ Workflow events: `part_received`, `part_replaced`, `validation_result` (`{"passe
 ## Tests
 
 ```bash
-npm test          # Vitest: asset matching, part detection, intent checks, availability, MTTR, per-stage SLA math, SLA input validation
+npm test          # Vitest: asset matching, intent checks, metrics, per-stage SLA math and input, notification routing and warning timing
 npm run typecheck
 ```
 
@@ -124,6 +152,7 @@ src/index.ts     Worker router: WebSocket and HTTP API to the site's Durable Obj
 src/site.ts      SiteAgent Durable Object: SQLite state, chat handling, RPC steps for the workflow
 src/workflow.ts  RepairWorkflow: the durable repair process
 src/llm.ts       Workers AI prompts, JSON schema, and the offline fallback parser
+src/notify.ts    Notification routing rules and 75% warning timing (unit tested)
 src/logic.ts     Deterministic logic and metrics (unit tested)
 src/data.ts      Mock site: 35 servers in 4 racks, spares, and repair history
 pages/           Chat UI (Cloudflare Pages)

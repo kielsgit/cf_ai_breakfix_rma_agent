@@ -5,6 +5,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { SEED_HISTORY, SEED_SPARES, seedAssets } from "./data";
 import { answerFromFacts, extractIntent, type ChatTurn, type Intent } from "./llm";
+import { ROUTING_RULES, isCriticalAsset, route, warningTime, type Channel, type NotifyEvent, type Urgency } from "./notify";
 import {
   OPEN_STAGES,
   SLA_SHORT,
@@ -43,6 +44,24 @@ interface ChatMessage {
   content: string;
 }
 
+interface NotificationRow {
+  id: number;
+  ts: number;
+  repair_id: string;
+  event: NotifyEvent;
+  channel: Channel;
+  audience: string;
+  urgency: Urgency;
+  message: string;
+  action: string | null;
+  status: "simulated" | "pending" | "sent" | "retrying" | "failed";
+  attempts: number;
+  next_attempt_at: number | null;
+  detail: string | null;
+}
+
+const MAX_DELIVERY_ATTEMPTS = 3;
+
 interface RepairEvent {
   repair_id: string;
   ts: number;
@@ -80,10 +99,14 @@ export class SiteAgent extends DurableObject<Env> {
       `CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, repair_id TEXT, ts INTEGER, message TEXT)`,
       `CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, role TEXT, kind TEXT, content TEXT)`,
       `CREATE TABLE IF NOT EXISTS sla (stage TEXT PRIMARY KEY, minutes INTEGER)`,
+      // Outbox: every notification is written here first, then delivered; failed deliveries retry from the alarm.
+      `CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, repair_id TEXT, event TEXT,
+        channel TEXT, audience TEXT, urgency TEXT, message TEXT, action TEXT, status TEXT, attempts INTEGER DEFAULT 0,
+        next_attempt_at INTEGER, detail TEXT)`,
     ];
     for (const q of ddl) this.sql.exec(q);
     // Columns added after the first release; ignore the error if a column already exists.
-    for (const col of [`breached_stages TEXT DEFAULT ''`, `stage_started_at INTEGER`, `stage_sla_minutes INTEGER`]) {
+    for (const col of [`breached_stages TEXT DEFAULT ''`, `stage_started_at INTEGER`, `stage_sla_minutes INTEGER`, `warned_stage_at INTEGER`]) {
       try {
         this.sql.exec(`ALTER TABLE repairs ADD COLUMN ${col}`);
       } catch {
@@ -184,6 +207,7 @@ export class SiteAgent extends DurableObject<Env> {
       `UPDATE repairs SET stage = ?, stage_started_at = ?, stage_sla_minutes = ? WHERE id = ?`,
       stage, Date.now(), minutes, repairId,
     );
+    void this.scheduleAlarm(); // the 75% warning for this stage
   }
 
   private setAssetStatus(serial: string, status: Asset["status"]) {
@@ -226,6 +250,9 @@ export class SiteAgent extends DurableObject<Env> {
         events: events.filter((e) => e.repair_id === r.id).map(({ ts, message }) => ({ ts, message })),
       })),
       messages: (this.sql.exec(`SELECT * FROM messages ORDER BY id DESC LIMIT 40`).toArray() as unknown as ChatMessage[]).reverse(),
+      notifications: this.sql.exec(`SELECT * FROM notifications ORDER BY id DESC LIMIT 25`).toArray() as unknown as NotificationRow[],
+      routing_rules: ROUTING_RULES,
+      delivery: this.slackUrl() ? "slack" : "simulated",
     };
   }
 
@@ -319,6 +346,121 @@ export class SiteAgent extends DurableObject<Env> {
     return rows.reverse();
   }
 
+  // ---------- Notifications ----------
+
+  private slackUrl(): string | null {
+    const url = (this.env as Env & { SLACK_WEBHOOK_URL?: string }).SLACK_WEBHOOK_URL;
+    // HTTPS only; plain http is allowed for localhost so delivery can be tested in local dev.
+    return url && (url.startsWith("https://") || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(url)) ? url : null;
+  }
+
+  /** Routes an event, writes each delivery to the outbox, then sends it. */
+  private async notify(site: string, repairId: string, event: NotifyEvent, extra: { stage?: SlaStage; minutesLeft?: number } = {}) {
+    const r = this.repair(repairId);
+    const asset = this.assets().find((a) => a.serial === r.serial);
+    const paged = (this.sql.exec(`SELECT COUNT(*) AS n FROM notifications WHERE repair_id = ? AND channel = 'page' AND action = 'trigger'`, repairId).toArray()[0] as { n: number }).n > 0;
+    const deliveries = route(event, {
+      site: site.toUpperCase(),
+      repairId,
+      hostname: r.hostname,
+      part: r.part,
+      vendor: asset?.vendor ?? "Vendor",
+      critical: isCriticalAsset(asset?.model ?? ""),
+      rma: r.rma_number,
+      stage: extra.stage,
+      minutesLeft: extra.minutesLeft,
+      slaText: formatMinutes(r.stage_sla_minutes),
+      paged,
+    });
+    const now = Date.now();
+    const ids: number[] = [];
+    for (const d of deliveries) {
+      const row = this.sql
+        .exec<{ id: number }>(
+          `INSERT INTO notifications (ts, repair_id, event, channel, audience, urgency, message, action, status, attempts)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0) RETURNING id`,
+          now, repairId, event, d.channel, d.audience, d.urgency, d.message, d.action ?? null,
+        )
+        .toArray()[0];
+      ids.push(row.id);
+    }
+    for (const id of ids) await this.deliver(id);
+  }
+
+  /**
+   * Sends one notification. Without a Slack webhook everything is simulated and logged.
+   * With SLACK_WEBHOOK_URL set (a Worker secret), chat messages and pages are posted to Slack;
+   * email stays simulated. Failures retry up to 3 times from the alarm, without blocking the repair.
+   */
+  private async deliver(id: number) {
+    const n = this.sql.exec(`SELECT * FROM notifications WHERE id = ?`, id).toArray()[0] as unknown as NotificationRow | undefined;
+    if (!n) return;
+    const url = this.slackUrl();
+    if (!url || n.channel === "email") {
+      this.sql.exec(`UPDATE notifications SET status = 'simulated', attempts = attempts + 1 WHERE id = ?`, id);
+      return;
+    }
+    const icon: Record<Urgency, string> = { info: ":information_source:", act_soon: ":hourglass_flowing_sand:", escalation: ":warning:", urgent: ":rotating_light:" };
+    const label = n.channel === "page" ? (n.action === "resolve" ? "PAGE RESOLVED" : "PAGE") : n.urgency.replace("_", " ").toUpperCase();
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: `${icon[n.urgency]} *${label}* to ${n.audience}\n${n.message}` }),
+      });
+      if (!res.ok) throw new Error(`Slack returned HTTP ${res.status}`);
+      this.sql.exec(`UPDATE notifications SET status = 'sent', attempts = attempts + 1, detail = 'Slack' WHERE id = ?`, id);
+    } catch (err) {
+      const attempts = n.attempts + 1;
+      const failed = attempts >= MAX_DELIVERY_ATTEMPTS;
+      this.sql.exec(
+        `UPDATE notifications SET status = ?, attempts = ?, next_attempt_at = ?, detail = ? WHERE id = ?`,
+        failed ? "failed" : "retrying", attempts, failed ? null : Date.now() + 30_000 * attempts, String(err).slice(0, 200), id,
+      );
+      if (!failed) void this.scheduleAlarm();
+    }
+  }
+
+  /** One alarm per site: the next 75% warning or delivery retry, whichever comes first. */
+  private async scheduleAlarm() {
+    const now = Date.now();
+    let next = Infinity;
+    for (const r of this.openRepairs()) {
+      if (!isSlaStage(r.stage) || r.stage_started_at == null || r.stage_sla_minutes == null) continue;
+      if (r.warned_stage_at === r.stage_started_at) continue;
+      const deadline = r.stage_started_at + r.stage_sla_minutes * 60_000;
+      if (now >= deadline) continue; // too late to warn; the workflow handles the breach
+      next = Math.min(next, warningTime(r.stage_started_at, r.stage_sla_minutes));
+    }
+    const retry = this.sql.exec<{ t: number | null }>(`SELECT MIN(next_attempt_at) AS t FROM notifications WHERE status = 'retrying'`).toArray()[0]?.t;
+    if (retry != null) next = Math.min(next, retry);
+    if (next === Infinity) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(Math.max(next, now + 100));
+  }
+
+  /** Durable Object alarm: sends due 75% warnings and retries failed deliveries. */
+  async alarm() {
+    const site = this.meta("site");
+    if (!site) return;
+    const now = Date.now();
+    for (const r of this.openRepairs()) {
+      if (!isSlaStage(r.stage) || r.stage_started_at == null || r.stage_sla_minutes == null) continue;
+      if (r.warned_stage_at === r.stage_started_at) continue;
+      const deadline = r.stage_started_at + r.stage_sla_minutes * 60_000;
+      if (now < warningTime(r.stage_started_at, r.stage_sla_minutes)) continue;
+      this.sql.exec(`UPDATE repairs SET warned_stage_at = ? WHERE id = ?`, r.stage_started_at, r.id);
+      if (now >= deadline) continue; // already breached; no point warning
+      const minutesLeft = Math.max(1, Math.ceil((deadline - now) / 60_000));
+      this.logEvent(r.id, `75% of the ${SLA_SHORT[r.stage].toLowerCase()} SLA used: ${minutesLeft} min left. Owner notified.`);
+      this.say(`${r.id}: heads-up, ${minutesLeft} min left on the ${SLA_SHORT[r.stage].toLowerCase()} SLA (${formatMinutes(r.stage_sla_minutes)}) for ${r.hostname}.`, "step");
+      await this.notify(site, r.id, "sla_warning", { stage: r.stage, minutesLeft });
+    }
+    const due = this.sql.exec<{ id: number }>(`SELECT id FROM notifications WHERE status = 'retrying' AND next_attempt_at <= ?`, now).toArray();
+    for (const { id } of due) await this.deliver(id);
+    this.broadcastState(site);
+    await this.scheduleAlarm();
+  }
+
   // ---------- SLA settings ----------
 
   /** Updates SLA targets. New targets apply to stages that start after the change. */
@@ -410,6 +552,7 @@ export class SiteAgent extends DurableObject<Env> {
     );
     this.logEvent(id, `Repair opened from chat: ${symptom}`);
     await this.env.REPAIR_WORKFLOW.create({ id: workflowId, params: { site: site.toUpperCase(), repairId: id } satisfies RepairParams });
+    await this.notify(site, id, "repair_opened");
     const warranty = inWarranty(asset, now) ? `in warranty until ${asset.warranty_end}` : `OUT of warranty since ${asset.warranty_end}`;
     return `Opened ${id} for ${asset.hostname} (${asset.vendor} ${asset.model}, ${asset.serial}). Suspected part: ${part.toUpperCase()}. Asset is ${warranty}. The repair workflow is verifying the DCIM record and checking spares now.`;
   }
@@ -479,6 +622,7 @@ export class SiteAgent extends DurableObject<Env> {
     const sla = formatMinutes(this.slaTargets().awaiting_part);
     this.logEvent(repairId, `Opened vendor RMA ${rma} with ${asset?.vendor ?? "vendor"}. Part delivery SLA: ${sla}.`);
     this.say(`${repairId}: no ${r.part.toUpperCase()} spare on site, so I opened RMA ${rma} with ${asset?.vendor ?? "the vendor"}. Part delivery SLA is ${sla}. Tell me when it arrives.`, "step");
+    await this.notify(site, repairId, "rma_opened");
     this.broadcastState(site);
     return rma;
   }
@@ -513,6 +657,7 @@ export class SiteAgent extends DurableObject<Env> {
     };
     this.logEvent(repairId, escalation[stage][0]);
     this.say(escalation[stage][1], "step");
+    await this.notify(site, repairId, "sla_breach", { stage });
     this.broadcastState(site);
   }
 
@@ -520,6 +665,7 @@ export class SiteAgent extends DurableObject<Env> {
     this.setStage(repairId, "awaiting_replacement");
     this.logEvent(repairId, "RMA part received on site");
     this.say(`${repairId}: RMA part is on site. Swap it, then tell me when it's replaced.`, "step");
+    await this.notify(site, repairId, "part_received");
     this.broadcastState(site);
   }
 
@@ -535,6 +681,7 @@ export class SiteAgent extends DurableObject<Env> {
     this.setStage(repairId, "awaiting_replacement");
     this.logEvent(repairId, "Validation failed. Reseat or replace the part again.");
     this.say(`${repairId}: validation failed. Reseat or replace the part, then tell me when it's done. One more failure escalates to vendor engineering.`, "step");
+    await this.notify(site, repairId, "validation_failed");
     this.broadcastState(site);
   }
 
@@ -552,6 +699,8 @@ export class SiteAgent extends DurableObject<Env> {
       this.logEvent(repairId, "Escalated to vendor engineering after repeated validation failures. Asset stays down.");
       this.say(`${repairId}: escalated to vendor engineering. ${r.hostname} stays out of service.`, "step");
     }
+    await this.notify(site, repairId, outcome === "resolved" ? "repair_resolved" : "repair_escalated");
+    void this.scheduleAlarm();
     this.broadcastState(site);
   }
 
@@ -567,7 +716,8 @@ export class SiteAgent extends DurableObject<Env> {
       }
     }
     // SLA targets are kept, so a reset doesn't undo your settings.
-    for (const t of ["meta", "assets", "spares", "repairs", "events", "messages"]) this.sql.exec(`DROP TABLE IF EXISTS ${t}`);
+    for (const t of ["meta", "assets", "spares", "repairs", "events", "messages", "notifications"]) this.sql.exec(`DROP TABLE IF EXISTS ${t}`);
+    await this.ctx.storage.deleteAlarm();
     this.migrate();
     this.ensureSeeded(site);
     this.broadcastState(site);
