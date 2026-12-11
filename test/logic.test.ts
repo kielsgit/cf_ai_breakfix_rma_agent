@@ -192,6 +192,7 @@ describe("reconcileIntent (checks the model's answer before acting)", () => {
 
 describe("formatMinutes", () => {
   it("formats minutes, hours, and days", () => {
+    expect(formatMinutes(0)).toBe("under 1 min");
     expect(formatMinutes(45)).toBe("45 min");
     expect(formatMinutes(240)).toBe("4 h");
     expect(formatMinutes(90)).toBe("1 h 30 min");

@@ -262,6 +262,7 @@ export function inWarranty(asset: Asset, now: number): boolean {
 /** 45 -> "45 min", 240 -> "4 h", 1530 -> "1 d 1 h 30 min". */
 export function formatMinutes(min: number | null): string {
   if (min == null) return "n/a";
+  if (min < 1) return "under 1 min";
   if (min < 60) return `${min} min`;
   const d = Math.floor(min / 1440);
   const h = Math.floor((min % 1440) / 60);
