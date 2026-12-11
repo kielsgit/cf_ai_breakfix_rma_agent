@@ -315,3 +315,12 @@ a.linkbtn { color: var(--ink); }
 .rack-tip span.d { opacity: .65; font-size: 11px; }
 .rack-tip[hidden] { display: none; }
 @media print { .rack-tip { display: none !important; } }
+
+/* Search in the rack elevations: matches stay lit, everything else dims, cabinets with a match are outlined. */
+.rack-controls input[type="search"] { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; width: 100%; background: #fff; }
+.search-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 20px; }
+.search-row #rack-search-status { flex: 1 1 100%; }
+.search-nav { display: inline-flex; gap: 4px; }
+.search-nav[hidden] { display: none; }
+.rack.has-hit { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+@media print { .rack-controls input[type="search"], .search-row { display: none !important; } }

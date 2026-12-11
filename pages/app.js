@@ -209,6 +209,17 @@ try {
   /* storage unavailable: keep the default */
 }
 
+// Text typed in the search box. Every word must appear somewhere in a device's details or its cabinet name.
+let searchTerms = [];
+let searchCursor = -1; // which match Enter / the arrows last jumped to
+
+/** Everything a device can be found by, lower-cased: label fields, class, location, and its cabinet. */
+function deviceHaystack(d) {
+  return [d.name, d.serial, d.ip, d.hostname, d.vendor, d.model, KIND_LABELS[d.kind], d.kind, cabinetName(d.rack), `r${String(d.rack).padStart(2, "0")}`, `u${d.u}`, d.status.replace("_", " ")]
+    .filter(Boolean).join(" ").toLowerCase();
+}
+const searchHit = (d) => searchTerms.every((t) => deviceHaystack(d).includes(t));
+
 // Device classes picked in the legend. Empty means no filter: every device shows normally.
 const classFilter = new Set();
 
@@ -255,8 +266,11 @@ function renderRacks() {
   const rowCount = Object.keys(rows).length;
   $("dcim-source").textContent = `From DCIM: ${(state.dcim && state.dcim.source) || "asset records"} · ${state.assets.length} devices · ${rackNums.length} cabinets${rowCount > 1 ? ` in ${rowCount} rows` : ""} · ${units} RU${synced}`;
 
+  let hits = 0;
+  const hitRacks = new Set();
   const drawRack = (rack) => {
     const devices = racks[rack];
+    const before = hits;
     const used = new Set();
     devices.forEach((d) => { for (let ru = d.u; ru < d.u + d.height; ru++) used.add(ru); });
     // Row 1 of the grid is the top of the cabinet (RU 48); RU 1 is the bottom row.
@@ -276,11 +290,14 @@ function renderRacks() {
         const sub = d.height >= 3 ? `<span class="sub">${esc(subText)}</span>` : "";
         const dot = d.status === "in_repair" || d.status === "down" ? '<i class="dot"></i>' : "";
         const host = d.kind === "passive" ? "" : `data-host="${esc(d.hostname || d.name)}"`;
-        const focus = classFilter.size === 0 ? "" : classFilter.has(d.kind) ? "hl" : "dim";
+        const hit = searchTerms.length > 0 && searchHit(d) && (classFilter.size === 0 || classFilter.has(d.kind));
+        if (hit) hits++;
+        const focus = searchTerms.length > 0 ? (hit ? "hl hit" : "dim") : classFilter.size === 0 ? "" : classFilter.has(d.kind) ? "hl" : "dim";
         return `<button class="dev ${d.kind} st-${d.status} ${d.height === 1 ? "h1" : ""} ${focus}" style="grid-row:${top} / span ${d.height}" ${host} title="${esc(tip)}" data-tip="${esc(tip)}">${dot}<span class="lbl">${esc(label)}</span>${sub}</button>`;
       })
       .join("");
-    return `<div class="rack" id="cab-${rack}" data-rack="${rack}"><div class="rack-title">${esc(cabinetName(rack))}<span>${units} RU</span></div><div class="rack-role">${cabinetRole(devices, units)}</div>
+    if (hits > before) hitRacks.add(rack);
+    return `<div class="rack ${hits > before ? "has-hit" : ""}" id="cab-${rack}" data-rack="${rack}"><div class="rack-title">${esc(cabinetName(rack))}<span>${units} RU</span></div><div class="rack-role">${cabinetRole(devices, units)}</div>
       <div class="elev"><div class="slots"></div>${ruLabels}${devs}</div></div>`;
   };
 
@@ -292,6 +309,7 @@ function renderRacks() {
     })
     .join("");
   scroller.scrollLeft = keepLeft;
+  renderSearchStatus(hits, hitRacks.size);
 
   const jump = $("rack-jump");
   const options = Object.entries(rows)
@@ -393,6 +411,48 @@ function showCabinet(rack, smooth = true) {
   const left = cab.getBoundingClientRect().left - scroller.getBoundingClientRect().left + scroller.scrollLeft - 8;
   scroller.scrollTo({ left, behavior: smooth ? "smooth" : "auto" });
 }
+
+function renderSearchStatus(hits, cabinets) {
+  const el = $("rack-search-status");
+  const active = searchTerms.length > 0;
+  $("rack-search-nav").hidden = !active || hits === 0;
+  if (!active) el.textContent = "";
+  else if (hits === 0) el.textContent = "No match.";
+  else el.textContent = `${hits} device${hits === 1 ? "" : "s"} in ${cabinets} cabinet${cabinets === 1 ? "" : "s"}${searchCursor >= 0 ? ` · showing ${searchCursor + 1} of ${hits}` : " · Enter to jump"}`;
+}
+
+/** Moves to the next (or previous) search match and flashes it. */
+function stepSearch(dir) {
+  const els = [...document.querySelectorAll("#racks .dev.hit")];
+  if (!els.length) return;
+  searchCursor = searchCursor < 0 ? (dir > 0 ? 0 : els.length - 1) : (searchCursor + dir + els.length) % els.length;
+  const el = els[searchCursor];
+  el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+  el.classList.remove("flash");
+  void el.offsetWidth;
+  el.classList.add("flash");
+  setTimeout(() => el.classList.remove("flash"), 3000);
+  renderSearchStatus(els.length, new Set(els.map((e) => e.closest(".rack").dataset.rack)).size);
+}
+
+function applySearch(text) {
+  searchTerms = text.toLowerCase().split(/\s+/).filter(Boolean);
+  searchCursor = -1;
+  if (state) renderRacks();
+  if (searchTerms.length) stepSearch(1); // go to the first match as soon as there is one
+}
+$("rack-search").addEventListener("input", (e) => applySearch(e.target.value));
+$("rack-search").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    stepSearch(e.shiftKey ? -1 : 1);
+  } else if (e.key === "Escape" && e.target.value) {
+    e.target.value = "";
+    applySearch("");
+  }
+});
+$("rack-search-next").addEventListener("click", () => stepSearch(1));
+$("rack-search-prev").addEventListener("click", () => stepSearch(-1));
 
 /** Brings a device into view (both the page and the cabinet strip) and flashes it. */
 function locateDevice(host) {

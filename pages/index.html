@@ -115,6 +115,15 @@
           <div id="racks" class="racks" tabindex="0" aria-label="Cabinets; scroll sideways to see all"></div>
         </div>
         <aside class="rack-controls">
+          <label for="rack-search">Find a cabinet or device</label>
+          <input type="search" id="rack-search" placeholder="R12, PSU, 10.42.4, serial, model…" autocomplete="off" spellcheck="false" aria-describedby="rack-search-status" />
+          <div class="search-row">
+            <span id="rack-search-status" class="hint" role="status" aria-live="polite"></span>
+            <span class="search-nav" id="rack-search-nav" hidden>
+              <button type="button" id="rack-search-prev" class="secondary small" aria-label="Previous match">&uarr;</button>
+              <button type="button" id="rack-search-next" class="secondary small" aria-label="Next match">&darr;</button>
+            </span>
+          </div>
           <label for="rack-label">Device label</label>
           <select id="rack-label">
             <option value="name">Name</option>
